@@ -107,6 +107,25 @@ class TestConsumptionUnit(unittest.TestCase):
         self.assertEqual(self.consumption_unit._state.get_attribute('consumption'), 70.0)
         self.assertEqual(self.consumption_unit._state.get_attribute('time'), 0.7)
 
+    def test_update_clamps_consumption_above_capacity(self):
+        # Dynamics returns a value above consumption_capacity (100.0)
+        self.mock_dynamics.get_value.return_value = 150.0
+        state = State({'time': 0.5})
+        self.consumption_unit.update(state)
+
+        self.assertEqual(self.consumption_unit.current_consumption, 100.0)
+        self.assertEqual(self.consumption_unit._state.get_attribute('consumption'), 100.0)
+
+    def test_update_clamps_negative_consumption_to_zero(self):
+        # Dynamics returns a negative value
+        self.mock_dynamics.get_value.return_value = -20.0
+        state = State({'time': 0.5})
+        self.consumption_unit.update(state)
+
+        self.assertEqual(self.consumption_unit.current_consumption, 0.0)
+        self.assertEqual(self.consumption_unit._state.get_attribute('consumption'), 0.0)
+
+
 
 class TestModelDrivenConsumptionDynamics(unittest.TestCase):
     """Test suite for ModelDrivenConsumptionDynamics class."""
@@ -372,6 +391,70 @@ class TestModelDrivenConsumptionDynamics(unittest.TestCase):
         # Test a different day
         date_str, time_str = dynamics._convert_time_to_datetime(10.0)
         self.assertEqual(date_str, '2024-06-25')
+
+    def test_yaml_consumption_loads_once_and_validates_init(self):
+        from unittest.mock import patch
+        import pytest
+        from energy_net.grid_entities.consumption.consumption_dynamics import (
+            YAML_DataConsumptionDynamics,
+        )
+
+        with pytest.raises(ValueError, match="No data file specified"):
+            YAML_DataConsumptionDynamics({})
+
+        fake_data = {0.0: 10.0, 0.5: 20.0, 1.0: 10.0}
+        with patch(
+                "energy_net.grid_entities.consumption.consumption_dynamics._load_consumption_data",
+                return_value=fake_data,
+        ) as mock_load:
+            dynamics = YAML_DataConsumptionDynamics({
+                "data_file": "dummy.yaml",
+                "scale_factor": 2.0,
+            })
+
+            assert dynamics.get_value(time=0.0) == pytest.approx(20.0)
+            assert dynamics.get_value(time=0.25) == pytest.approx(30.0)
+            assert dynamics.get_value(time=0.5) == pytest.approx(40.0)
+            mock_load.assert_called_once_with("dummy.yaml")
+
+    def test_gaussian_noise_reproducible_and_bounded(self):
+        import pytest
+        from energy_net.foundation.model import State
+        from energy_net.grid_entities.consumption.consumption_dynamics import (
+            ConstantConsumptionDynamics,
+        )
+        from energy_net.grid_entities.consumption.consumption_unit import (
+            ConsumptionUnit,
+        )
+
+        dynamics = ConstantConsumptionDynamics({"base_load": 5.0})
+
+        with pytest.raises(ValueError, match="non-negative"):
+            ConsumptionUnit(dynamics, {"consumption_capacity": 10.0, "noise_std": -0.5})
+
+        unit1 = ConsumptionUnit(
+            dynamics, {"consumption_capacity": 10.0, "noise_std": 1.0, "noise_seed": 42}
+        )
+        unit2 = ConsumptionUnit(
+            dynamics, {"consumption_capacity": 10.0, "noise_std": 1.0, "noise_seed": 42}
+        )
+
+        vals1, vals2 = [], []
+        for _ in range(10):
+            unit1.update(State({"time": 0.0}))
+            unit2.update(State({"time": 0.0}))
+            vals1.append(unit1.get_state())
+            vals2.append(unit2.get_state())
+
+        assert vals1 == vals2
+        assert any(v != 5.0 for v in vals1)
+
+        noisy_unit = ConsumptionUnit(
+            dynamics, {"consumption_capacity": 10.0, "noise_std": 50.0, "noise_seed": 7}
+        )
+        for _ in range(30):
+            noisy_unit.update(State({"time": 0.0}))
+            assert 0.0 <= noisy_unit.get_state() <= 10.0
 
 if __name__ == '__main__':
     unittest.main()

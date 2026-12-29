@@ -1,3 +1,5 @@
+import numpy as np
+
 from typing import Any, Dict, Optional
 from energy_net.foundation.grid_entity import ElementaryGridEntity
 from energy_net.foundation.dynamics import EnergyDynamics
@@ -32,6 +34,12 @@ class ConsumptionUnit(ElementaryGridEntity):
         self.consumption_capacity: float = config['consumption_capacity']
         self.current_consumption: float = 0.0
         self.initial_consumption: float = self.current_consumption
+
+        self.noise_std: float = float(config.get('noise_std', 0.0))
+        if self.noise_std < 0.0:
+            raise ValueError("noise_std must be non-negative.")
+        noise_seed = config.get('noise_seed', None)
+        self._rng = np.random.default_rng(noise_seed)
 
         # Get custom state attributes from config
         state_config = config.get('state_attributes', {})
@@ -94,9 +102,12 @@ class ConsumptionUnit(ElementaryGridEntity):
             # Clear the pending action after using it
             self._state.remove_attribute('pending_action')
 
-        # Delegate the consumption calculation to the dynamics
-        previous_consumption = self.current_consumption
-        self.current_consumption = self.dynamics.get_value(time=time_value, action=action_value)
+
+        # Delegate the consumption calculation to the dynamics and enforce physical capacity bounds
+        raw_consumption = float(self.dynamics.get_value(time=time_value, action=action_value))
+        if self.noise_std > 0.0:
+            raw_consumption += float(self._rng.normal(0.0, self.noise_std))
+        self.current_consumption = max(0.0, min(raw_consumption, float(self.consumption_capacity)))
 
         # Update internal state
         self._state.set_attribute('time', time_value)

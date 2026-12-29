@@ -121,15 +121,18 @@ class YAML_DataConsumptionDynamics(ConsumptionDynamics):
     Interpolates values between data points and applies an optional scaling factor.
     Useful for replicating measured or historical consumption profiles.
     """
+    def __init__(self, params: Dict[str, Any]):
+        super().__init__(params)
+        self.data_file = self.params.get('data_file')
+        if not self.data_file:
+            raise ValueError("No data file specified for DATA_DRIVEN pattern")
+        self.scale_factor = self.params.get('scale_factor', defs.DEFAULT_CONS_SCALE_FACTOR)
+        self.consumption_data = _load_consumption_data(self.data_file)
+
     def get_value(self, **kwargs) -> float:
         time = kwargs.get('time', 0.0)
+        return _interpolate_consumption(time, self.consumption_data) * self.scale_factor
 
-        data_file = self.params.get('data_file')
-        if not data_file:
-            raise ValueError("No data file specified for DATA_DRIVEN pattern")
-        scale_factor = self.params.get('scale_factor', defs.DEFAULT_CONS_SCALE_FACTOR)
-        consumption_data = _load_consumption_data(data_file)
-        return _interpolate_consumption(time, consumption_data) * scale_factor
 
 def _load_consumption_data(data_file: str) -> Dict[float, float]:
     """
@@ -163,6 +166,9 @@ class CSV_DataConsumptionDynamics(ConsumptionDynamics):
             raise ValueError("No data file specified for DateTimeDrivenConsumptionDynamics")
         self.consumption_data = self._load_consumption_data(self.data_file)
         self.total_days = int(self.consumption_data.index[-1])+1
+        self._time_index = self.consumption_data.index.to_numpy(dtype=float)
+        self._consumption_values = self.consumption_data['Consumption'].to_numpy(dtype=float)
+
 
 
 
@@ -180,7 +186,7 @@ class CSV_DataConsumptionDynamics(ConsumptionDynamics):
             df = pd.read_csv(data_file, parse_dates=['Datetime'])
             if 'Datetime' not in df.columns or 'Consumption' not in df.columns:
                 raise ValueError("CSV file must contain 'Datetime' and 'Consumption' columns")
-            df.set_index('Datetime', inplace=True)
+            df = df.set_index('Datetime')
             df['Consumption'] = (
                 df['Consumption']
                 .replace([np.inf, -np.inf], np.nan)
@@ -194,7 +200,7 @@ class CSV_DataConsumptionDynamics(ConsumptionDynamics):
             df["DayTimeFraction"] = (
                 (df.index - df.index[0]).total_seconds() / 86400.0
             )
-            df.set_index('DayTimeFraction', inplace=True)
+            df = df.set_index('DayTimeFraction')
             return df
         except Exception as e:
             raise ValueError(f"Failed to load consumption data: {e}")
@@ -210,18 +216,9 @@ class CSV_DataConsumptionDynamics(ConsumptionDynamics):
         Returns:
             float: The consumption value at the specified date/time.
         """
-        query_time = kwargs.get('time')
+        query_time = float(kwargs.get('time', 0.0)) % self.total_days
+        return float(np.interp(query_time, self._time_index, self._consumption_values))
 
-        # Ensure the query time wraps around within the total days to handle dates that go past the data range
-        query_time = query_time%self.total_days
-
-        if query_time not in self.consumption_data.index:
-            # Interpolate the missing value
-            extended_index = self.consumption_data.index.union([query_time]).sort_values()
-            interpolated_data = self.consumption_data.reindex(extended_index).interpolate(method='index')
-            return interpolated_data.loc[query_time, 'Consumption']
-            # Return the interpolated value
-        return self.consumption_data.loc[query_time, 'Consumption']
 
 def _interpolate_consumption(time_fraction: float, consumption_data: Dict[float, float]) -> float:
     """

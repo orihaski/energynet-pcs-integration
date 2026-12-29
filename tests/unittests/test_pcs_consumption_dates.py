@@ -5,6 +5,9 @@ import pandas as pd
 import pytest
 
 from energy_net.gym_envs.pcs_env import PCSEnv
+from energy_net.grid_entities.consumption.consumption_dynamics import (
+    CSV_DataConsumptionDynamics,
+)
 
 
 @pytest.fixture
@@ -344,3 +347,29 @@ def test_render_action_directions_and_debug_average(
         f"Average Reward/Step:   ${env.total_reward / 2:.6f}"
         in output
     )
+
+def test_csv_get_value_interpolation_and_boundaries(tmp_path):
+    data_file = tmp_path / "consumption.csv"
+    pd.DataFrame({
+        "Datetime": pd.to_datetime([
+            "2025-01-01 00:00",
+            "2025-01-01 12:00",
+            "2025-01-02 00:00",
+        ]),
+        "Consumption": [10.0, 14.0, 8.0],
+    }).to_csv(data_file, index=False)
+
+    dynamics = CSV_DataConsumptionDynamics({"data_file": str(data_file)})
+
+    exact = dynamics.get_value(time=0.5)
+    assert type(exact) is float
+    assert exact == pytest.approx(14.0)
+
+    # Quarter of the way between 0.0 (10.0) and 0.5 (14.0) -> 11.0 (not 12.0).
+    assert dynamics.get_value(time=0.125) == pytest.approx(11.0)
+
+    # Past the last row (1.0) before wrapping at total_days=2 -> clamps to 8.0.
+    assert dynamics.get_value(time=1.5) == pytest.approx(8.0)
+
+    # Wraps modulo total_days (2.125 % 2 == 0.125) -> 11.0.
+    assert dynamics.get_value(time=2.125) == pytest.approx(11.0)

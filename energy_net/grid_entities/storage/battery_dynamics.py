@@ -101,7 +101,7 @@ class DeterministicBattery(EnergyDynamics):
             assert abs(action) <= discharge_rate_max, "Discharging action exceeds maximum discharge rate."
             # Discharging
             discharge_power = min(abs(action), discharge_rate_max)
-            energy_change = discharge_power * self.discharge_efficiency
+            energy_change = discharge_power / self.discharge_efficiency
             new_energy = max(current_energy - energy_change, min_energy)
         else:
             # No action

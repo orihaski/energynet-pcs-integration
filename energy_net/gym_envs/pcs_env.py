@@ -46,7 +46,8 @@ class PCSEnv(gym.Env):
 
     The default reward is negative net-metered electricity cost.
     An optional fixed penalty applies when household demand
-    requires grid supply.
+    requires grid supply. The battery's wear cost is subtracted
+    when battery_parameters include a replacement cost.
 
     Episode duration, discounting in the trainer, forecast
     horizon, and action scaling are experimental choices.
@@ -63,7 +64,8 @@ class PCSEnv(gym.Env):
                  price_strategy: PriceCurveStrategy = None,
                  render_mode: str | None = None,
                  verbosity: int = 2,
-                 include_shortage_penalty: bool = False):
+                 include_shortage_penalty: bool = False,
+                 battery_parameters: dict | None = None):
         """
         Initialize the PCS environment
 
@@ -82,6 +84,9 @@ class PCSEnv(gym.Env):
             include_shortage_penalty: Whether to use the penalized
                 reward variant instead of the baseline net-metering
                 reward.
+            battery_parameters: Model parameters of DeterministicBattery,
+                such as cycle_life, dod_exponent and replacement_cost.
+                By default the battery is ideal and its wear is free.
         """
         super().__init__()
 
@@ -196,7 +201,7 @@ class PCSEnv(gym.Env):
         # ==============================================================
         # Battery
         # ==============================================================
-        battery_dynamics = DeterministicBattery(model_parameters={})
+        battery_dynamics = DeterministicBattery(model_parameters=dict(battery_parameters or {}))
         battery_config = {
             "min": 0.0,
             "max": 100.0,
@@ -289,7 +294,7 @@ class PCSEnv(gym.Env):
         self.total_grid_supplied_demand_units = 0.0
 
     def get_money(self):
-        """Returns the accumulated money made from transactions, ignoring shortage penalties."""
+        """Returns the accumulated money made from transactions, ignoring shortage penalties and battery wear."""
         return self.total_money_earned
 
 
@@ -796,6 +801,7 @@ class PCSEnv(gym.Env):
         storage_before = self.pcs.get_total_storage()
         buy_tariff, sell_tariff = self._get_current_prices()
         battery_entity = self.pcs.storage_units[0]
+        wear_cost_before = battery_entity.wear_cost
 
         # 2. Update the Physical Simulation
         # PCS time is measured in days from the start of the consumption dataset.
@@ -845,6 +851,11 @@ class PCSEnv(gym.Env):
         else:
             reward = step_money
         step_penalty = step_money - reward
+
+        # Wear from the agent's action and from automatic distribution.
+        step_wear_cost = battery_entity.wear_cost - wear_cost_before
+        reward -= step_wear_cost
+
         if shortage:
             self.shortage_count += 1
         self.total_shortage_penalty += step_penalty
@@ -952,12 +963,14 @@ class PCSEnv(gym.Env):
             "grid_export_units": grid_export_units,
             "grid_supplied_demand_event": shortage,
             "electricity_cost": -step_money,
+            "wear_cost": step_wear_cost,
             "step_reward": reward,
 
             # --------------------------------------------------
             # Cumulative episode statistics
             # --------------------------------------------------
             "total_reward_so_far": self.total_reward,
+            "total_wear_cost_so_far": battery_entity.wear_cost,
             "total_shortage_penalty_so_far":
                 self.total_shortage_penalty,
             "shortage_count_so_far": self.shortage_count,

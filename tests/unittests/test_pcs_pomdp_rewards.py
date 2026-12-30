@@ -28,7 +28,7 @@ def test_optional_penalty_preserves_bill():
     assert net_meter_reward_with_shortage_penalty(5.0, 0.10, 0.05, 0.0, 7.0) == baseline
 
 
-def _env(tmp_path, penalized=False, demand=5.0):
+def _env(tmp_path, penalized=False, demand=5.0, battery_parameters=None):
     timestamps = pd.date_range("2025-01-01", periods=3 * 48, freq="30min")
     actual = tmp_path / "consumption.csv"
     predictions = tmp_path / "predictions.csv"
@@ -54,6 +54,7 @@ def _env(tmp_path, penalized=False, demand=5.0):
         test_data_file=str(actual), predictions_file=str(predictions),
         price_strategy=price_strategy, include_shortage_penalty=penalized,
         shortage_penalty=7.0, verbosity=0,
+        battery_parameters=battery_parameters,
     )
 
 
@@ -194,3 +195,47 @@ def test_action_is_energy_per_half_hour_step(tmp_path):
         assert info["energy_sold_or_bought_units"] == pytest.approx(2.5)
     finally:
         env.close()
+
+
+@pytest.mark.parametrize("penalized", [False, True])
+def test_wear_cost_is_charged_apart_from_bill_and_penalty(tmp_path, penalized):
+    # A full cycle of the 100-unit battery costs 1000 / 500 = 2.
+    env = _env(tmp_path, penalized=penalized, battery_parameters={
+        "cycle_life": 500, "replacement_cost": 1000,
+    })
+    try:
+        env.reset(start_date="2025-01-02 00:00")
+        _, reward, _, _, info = env.step(np.array([3.0], dtype=np.float32))
+        # Charging 3 and covering 3 of the demand moves 6 units: 0.03 cycles.
+        penalty = 7.0 if penalized else 0.0
+        assert info["wear_cost"] == pytest.approx(0.06)
+        assert info["step_money"] == pytest.approx(-1.0)
+        assert info["shortage_penalty"] == pytest.approx(penalty)
+        assert reward == pytest.approx(-1.0 - penalty - 0.06)
+        assert env.get_money() == pytest.approx(-1.0)
+
+        _, second_reward, _, _, info = env.step(np.array([3.0], dtype=np.float32))
+        assert info["wear_cost"] == pytest.approx(0.06)
+        assert info["total_wear_cost_so_far"] == pytest.approx(0.12)
+        assert info["total_reward_so_far"] == pytest.approx(reward + second_reward)
+
+        env.reset(start_date="2025-01-02 00:00")
+        assert env.pcs.storage_units[0].wear_cost == 0.0
+    finally:
+        env.close()
+
+
+def test_wear_is_free_by_default(tmp_path):
+    env = _env(tmp_path)
+    try:
+        env.reset(start_date="2025-01-02 00:00")
+        _, reward, _, _, info = env.step(np.array([3.0], dtype=np.float32))
+        assert info["wear_cost"] == 0.0
+        assert reward == info["step_money"]
+    finally:
+        env.close()
+
+
+def test_battery_price_without_lifetime_raises(tmp_path):
+    with pytest.raises(ValueError, match="replacement_cost"):
+        _env(tmp_path, battery_parameters={"replacement_cost": 1000})

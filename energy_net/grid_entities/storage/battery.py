@@ -92,6 +92,11 @@ class Battery(ElementaryGridEntity):
         return self.dynamics.get_state_of_health(self.wear)
 
     @property
+    def wear_cost(self) -> float:
+        """Cost of the wear since the last reset, 0 if the battery has no replacement cost."""
+        return self.dynamics.get_wear_cost(self.wear)
+
+    @property
     def effective_capacity(self) -> float:
         """Maximum energy level after wear, never below the minimum level."""
         return max(self.energy_max * self.state_of_health, self.energy_min)

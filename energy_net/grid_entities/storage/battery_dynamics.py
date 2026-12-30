@@ -31,10 +31,13 @@ class DeterministicBattery(EnergyDynamics):
                   (default: inf, no decay).
                 - dod_exponent (float): How strongly depth of discharge increases wear (default: 1.0, range: x >= 1).
                   A cycle from full down to depth d wears like d ** dod_exponent full cycles; 1 ignores depth.
+                - replacement_cost (float): Price of a new battery, in the currency of the tariffs (default: 0.0, wear is free).
+                  Requires cycle_life or lifetime_constant.
 
         Raises:
             AssertionError: If any parameter value is invalid.
-            ValueError: If both cycle_life and lifetime_constant are given.
+            ValueError: If both cycle_life and lifetime_constant are given,
+                or if replacement_cost is given without a finite lifetime.
         """
         self.model_parameters = model_parameters
 
@@ -50,24 +53,30 @@ class DeterministicBattery(EnergyDynamics):
         else:
             lifetime_constant = model_parameters.get('lifetime_constant', float('inf'))
         dod_exponent = model_parameters.get('dod_exponent', 1.0)
+        replacement_cost = model_parameters.get('replacement_cost', 0.0)
 
         # Validate parameter values
         assert 0 < charge_efficiency <= 1, "charge_efficiency must be in the range (0, 1]."
         assert 0 < discharge_efficiency <= 1, "discharge_efficiency must be in the range (0, 1]."
         assert lifetime_constant > 0, "lifetime_constant must be positive."
         assert dod_exponent >= 1, "dod_exponent must be at least 1."
+        assert replacement_cost >= 0, "replacement_cost must be non-negative."
+        if replacement_cost > 0 and math.isinf(lifetime_constant):
+            raise ValueError("replacement_cost requires cycle_life or lifetime_constant.")
 
         self.charge_efficiency = charge_efficiency
         self.discharge_efficiency = discharge_efficiency
         self.lifetime_constant = lifetime_constant
         self.dod_exponent = dod_exponent
+        self.replacement_cost = replacement_cost
 
         # Store initial parameters for reset
         self.initial_parameters = {
             'charge_efficiency': charge_efficiency,
             'discharge_efficiency': discharge_efficiency,
             'lifetime_constant': lifetime_constant,
-            'dod_exponent': dod_exponent
+            'dod_exponent': dod_exponent,
+            'replacement_cost': replacement_cost
         }
 
     def get_value(self, **kwargs) -> float:
@@ -177,6 +186,22 @@ class DeterministicBattery(EnergyDynamics):
         """
         return self.exp_mult(1.0, self.lifetime_constant, wear)
 
+    def get_wear_cost(self, wear: float) -> float:
+        """
+        Translates wear into money.
+
+        The replacement cost is spread evenly over the cycles until 80%
+        health, so every full-depth cycle costs the same at any age.
+
+        Args:
+            wear (float): Wear in full-depth cycles.
+
+        Returns:
+            float: Cost of the wear. 0 if no replacement cost was given.
+        """
+        cycle_life = self.lifetime_constant * -math.log(RATED_END_OF_LIFE_SOH)
+        return self.replacement_cost * wear / cycle_life
+
     @staticmethod
     def exp_mult(x: float, lifetime_constant: float, current_time_step: int) -> float:
         """
@@ -220,3 +245,4 @@ class DeterministicBattery(EnergyDynamics):
         self.discharge_efficiency = self.initial_parameters['discharge_efficiency']
         self.lifetime_constant = self.initial_parameters['lifetime_constant']
         self.dod_exponent = self.initial_parameters['dod_exponent']
+        self.replacement_cost = self.initial_parameters['replacement_cost']

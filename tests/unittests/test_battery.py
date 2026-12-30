@@ -524,5 +524,51 @@ class TestDepthOfDischarge(unittest.TestCase):
             DeterministicBattery({'dod_exponent': 0.5})
 
 
+class TestWearCost(unittest.TestCase):
+    """Wear translated into money by an optional replacement cost."""
+
+    def _make_battery(self, dynamics, **overrides):
+        config = {'min': 0, 'max': 100, 'init': 100, **overrides}
+        return Battery(dynamics=DeterministicBattery(dynamics), config=config)
+
+    def test_cost_is_spread_over_cycle_life(self):
+        dynamics = DeterministicBattery({'cycle_life': 500, 'replacement_cost': 1000})
+        self.assertAlmostEqual(dynamics.get_wear_cost(1), 2)
+        self.assertAlmostEqual(dynamics.get_wear_cost(500), 1000)
+
+    def test_lifetime_constant_gives_the_same_cost(self):
+        by_cycles = DeterministicBattery({'cycle_life': 500, 'replacement_cost': 1000})
+        by_constant = DeterministicBattery({
+            'lifetime_constant': by_cycles.lifetime_constant, 'replacement_cost': 1000
+        })
+        self.assertAlmostEqual(by_constant.get_wear_cost(1), 2)
+
+    def test_battery_cost_follows_wear_and_reset(self):
+        battery = self._make_battery(
+            {'cycle_life': 500, 'replacement_cost': 1000, 'dod_exponent': 2}
+        )
+        self.assertEqual(battery.wear_cost, 0)
+        battery.perform_action(Action({'value': -50}))
+        # Half-depth discharge wears 0.5 ** 2 / 2 cycles, at 2 per cycle
+        self.assertAlmostEqual(battery.wear_cost, 0.25)
+        battery.reset()
+        self.assertEqual(battery.wear_cost, 0)
+
+    def test_no_cost_without_replacement_cost(self):
+        for dynamics in ({}, {'cycle_life': 500}):
+            with self.subTest(dynamics=dynamics):
+                battery = self._make_battery(dynamics)
+                battery.perform_action(Action({'value': -50}))
+                self.assertEqual(battery.wear_cost, 0)
+
+    def test_replacement_cost_without_lifetime_raises(self):
+        with self.assertRaisesRegex(ValueError, 'replacement_cost'):
+            DeterministicBattery({'replacement_cost': 1000})
+
+    def test_negative_replacement_cost_raises(self):
+        with self.assertRaises(AssertionError):
+            DeterministicBattery({'cycle_life': 500, 'replacement_cost': -1})
+
+
 if __name__ == "__main__":
     unittest.main()

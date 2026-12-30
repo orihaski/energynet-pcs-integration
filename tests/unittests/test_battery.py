@@ -2,6 +2,9 @@ import unittest
 from unittest.mock import Mock
 from unittest.mock import MagicMock
 
+from energy_net.grid_entities.PCSUnit.pcs_unit import PCSUnit
+from energy_net.grid_entities.consumption.consumption_unit import ConsumptionUnit
+from energy_net.grid_entities.production.production_unit import ProductionUnit
 from energy_net.grid_entities.storage.battery import Battery
 from energy_net.grid_entities.storage.battery_dynamics import DeterministicBattery
 from energy_net.foundation.model import State, Action
@@ -211,6 +214,74 @@ class TestBattery(unittest.TestCase):
     def test_reset_custom(self):
         self.battery.reset(initial_level=20)
         self.assertEqual(self.battery.energy_level, 20)
+
+
+class TestBatteryTimeStep(unittest.TestCase):
+    """Power (kW) to energy (kWh) conversion with a half-hour step."""
+
+    def _make_battery(self, **overrides):
+        dynamics = DeterministicBattery({
+            'charge_efficiency': 0.9,
+            'discharge_efficiency': 0.8
+        })
+        config = {'min': 0, 'max': 100, 'init': 50, 'dt_hours': 0.5, **overrides}
+        return Battery(dynamics=dynamics, config=config)
+
+    def test_charge_converts_power_to_energy(self):
+        battery = self._make_battery()
+        battery.perform_action(Action({'value': 10}))
+        self.assertAlmostEqual(battery.energy_level, 50 + 5 * 0.9)
+
+    def test_discharge_converts_power_to_energy(self):
+        battery = self._make_battery()
+        battery.perform_action(Action({'value': -10}))
+        self.assertAlmostEqual(battery.energy_level, 50 - 5 / 0.8)
+
+    def test_default_step_is_one_hour(self):
+        dynamics = DeterministicBattery({})
+        battery = Battery(dynamics=dynamics, config={'max': 100, 'init': 50})
+        battery.perform_action(Action({'value': 10}))
+        self.assertAlmostEqual(battery.energy_level, 60)
+
+    def test_rate_limit_applies_to_power(self):
+        battery = self._make_battery(charge_rate_max=10)
+        battery.perform_action(Action({'value': 30}))
+        self.assertAlmostEqual(battery.energy_level, 50 + 10 * 0.5 * 0.9)
+
+    def test_available_capacity_is_energy_per_step(self):
+        battery = self._make_battery(charge_rate_max=10, discharge_rate_max=20)
+        self.assertAlmostEqual(battery.get_available_charge_capacity(), 5)
+        self.assertAlmostEqual(battery.get_available_discharge_capacity(), 10)
+
+        unlimited = self._make_battery()
+        self.assertAlmostEqual(unlimited.get_available_charge_capacity(), 50)
+        self.assertAlmostEqual(unlimited.get_available_discharge_capacity(), 50)
+
+    def test_pcs_distributes_energy_not_power(self):
+        # (production, consumption, expected storage) in energy per step
+        for production, consumption, expected in ((0, 3, 47), (3, 0, 53)):
+            with self.subTest(production=production, consumption=consumption):
+                battery = Battery(
+                    dynamics=DeterministicBattery({}),
+                    config={'max': 100, 'init': 50, 'dt_hours': 0.5}
+                )
+                producer = MagicMock(spec=ProductionUnit)
+                producer.get_state.return_value = production
+                consumer = MagicMock(spec=ConsumptionUnit)
+                consumer.get_state.return_value = consumption
+                pcs = PCSUnit(
+                    storage_units=[battery],
+                    production_units=[producer],
+                    consumption_units=[consumer]
+                )
+                pcs.update(State({'time': 0.0}))
+                self.assertAlmostEqual(battery.energy_level, expected)
+
+    def test_non_positive_step_raises(self):
+        for dt_hours in (0, -0.5):
+            with self.subTest(dt_hours=dt_hours):
+                with self.assertRaisesRegex(ValueError, 'dt_hours'):
+                    self._make_battery(dt_hours=dt_hours)
 
 
 if __name__ == "__main__":

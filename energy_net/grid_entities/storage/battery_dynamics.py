@@ -64,12 +64,14 @@ class DeterministicBattery(EnergyDynamics):
                 - max_energy (float): Maximum energy level (MWh).
                 - charge_rate_max (float): Maximum charge rate (MW).
                 - discharge_rate_max (float): Maximum discharge rate (MW).
+                - dt_hours (float): Duration of the step in hours (optional, default: 1.0).
 
         Returns:
             float: Updated energy level in MWh.
 
         Raises:
-            AssertionError: If required arguments are missing or a rate limit is negative.
+            AssertionError: If required arguments are missing, a rate limit is negative,
+                or dt_hours is not positive.
             ValueError: If the adjusted action value is invalid.
         """
         # Extract required parameters from kwargs
@@ -87,23 +89,25 @@ class DeterministicBattery(EnergyDynamics):
         max_energy = kwargs['max_energy']
         charge_rate_max = kwargs['charge_rate_max']
         discharge_rate_max = kwargs['discharge_rate_max']
+        dt_hours = kwargs.get('dt_hours', 1.0)
 
         # Validate state parameters
         assert max_energy > min_energy, "max_energy must be greater than min_energy."
         assert min_energy <= current_energy <= max_energy, "current_energy must be within [min_energy, max_energy]."
         assert charge_rate_max >= 0 and discharge_rate_max >= 0, "Rate limits must be non-negative."
+        assert dt_hours > 0, "dt_hours must be positive."
 
         # Limit the requested action to what the battery can physically do
         action = np.clip(action, -discharge_rate_max, charge_rate_max)
 
-        # Apply charging or discharging efficiency
+        # Convert power to energy over the step and apply efficiency
         if action > 0:
             # Charging
-            energy_change = action * self.charge_efficiency
+            energy_change = action * dt_hours * self.charge_efficiency
             new_energy = min(current_energy + energy_change, max_energy)
         elif action < 0:
             # Discharging
-            energy_change = abs(action) / self.discharge_efficiency
+            energy_change = abs(action) * dt_hours / self.discharge_efficiency
             new_energy = max(current_energy - energy_change, min_energy)
         else:
             # No action

@@ -251,8 +251,7 @@ class PCSUnit(CompositeGridEntity):
             if capacity > 0:
                 proportion = capacity / total_capacity
                 charge_amount = amount_to_distribute * proportion
-                action = Action({'value': charge_amount})
-                battery.perform_action(action)
+                battery.apply_energy(charge_amount)
 
     def _distribute_deficit(self, deficit: float) -> None:
         """
@@ -283,5 +282,4 @@ class PCSUnit(CompositeGridEntity):
             if capacity > 0:
                 proportion = capacity / total_capacity
                 discharge_amount = -(amount_to_distribute * proportion)  # Negative for discharge
-                action = Action({'value': discharge_amount})
-                battery.perform_action(action)
+                battery.apply_energy(discharge_amount)

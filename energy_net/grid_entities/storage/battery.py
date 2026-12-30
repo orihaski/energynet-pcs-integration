@@ -22,10 +22,12 @@ class Battery(ElementaryGridEntity):
                 - charge_rate_max: Maximum charge rate (default: inf)
                 - discharge_rate_max: Maximum discharge rate (default: inf)
                 - init: Initial energy level (default: 0.0)
+                - dt_hours: Duration of a simulation step in hours (default: 1.0)
                 Efficiencies are not accepted here; they belong to the dynamics.
 
         Raises:
-            ValueError: If config contains an efficiency parameter.
+            ValueError: If config contains an efficiency parameter,
+                or if dt_hours is not positive.
         """
         super().__init__(dynamics)
 
@@ -42,6 +44,9 @@ class Battery(ElementaryGridEntity):
         self.charge_rate_max: float = config.get('charge_rate_max', float('inf'))
         self.discharge_rate_max: float = config.get('discharge_rate_max', float('inf'))
         self.initial_energy: float = config.get('init', 0.0)
+        self.dt_hours: float = config.get('dt_hours', 1.0)
+        if not self.dt_hours > 0:
+            raise ValueError("dt_hours must be positive.")
         self.energy_level: float = self.initial_energy
         self.energy_change: float = 0.0
         self.current_time: float = 0.0
@@ -72,7 +77,7 @@ class Battery(ElementaryGridEntity):
         Performs charging or discharging based on the action by delegating to the dynamic.
 
         Args:
-            action: Action object containing the action to perform.
+            action: Action object containing the power to apply over the step (MW).
                    Positive for charging, negative for discharging.
         """
         # Extract action value from Action object
@@ -89,13 +94,24 @@ class Battery(ElementaryGridEntity):
             min_energy=self.energy_min,
             max_energy=self.energy_max,
             charge_rate_max=self.charge_rate_max,
-            discharge_rate_max=self.discharge_rate_max
+            discharge_rate_max=self.discharge_rate_max,
+            dt_hours=self.dt_hours
         )
         self.energy_change = self.energy_level - previous_energy
 
         # Update internal state
         self._state.set_attribute('energy_level', self.energy_level)
         self._state.set_attribute('energy_change', self.energy_change)
+
+    def apply_energy(self, energy: float) -> None:
+        """
+        Charges or discharges a given amount of energy over one step.
+
+        Args:
+            energy: Energy to exchange during the step (MWh).
+                   Positive for charging, negative for discharging.
+        """
+        self.perform_action(Action({'value': energy / self.dt_hours}))
 
     def get_available_charge_capacity(self) -> float:
         """
@@ -106,7 +122,7 @@ class Battery(ElementaryGridEntity):
                    the charge rate limit and remaining capacity to max.
         """
         remaining_capacity = self.energy_max - self.energy_level
-        return min(self.charge_rate_max, remaining_capacity)
+        return min(self.charge_rate_max * self.dt_hours, remaining_capacity)
 
     def get_available_discharge_capacity(self) -> float:
         """
@@ -117,7 +133,7 @@ class Battery(ElementaryGridEntity):
                    the discharge rate limit and available energy above min.
         """
         available_energy = self.energy_level - self.energy_min
-        return min(self.discharge_rate_max, available_energy)
+        return min(self.discharge_rate_max * self.dt_hours, available_energy)
 
     def get_state(self) -> float:
         """

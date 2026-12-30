@@ -89,6 +89,11 @@ class Battery(ElementaryGridEntity):
         """Remaining fraction of the nominal capacity, as defined by the dynamics."""
         return self.dynamics.get_state_of_health(self.equivalent_cycles)
 
+    @property
+    def effective_capacity(self) -> float:
+        """Maximum energy level after wear, never below the minimum level."""
+        return max(self.energy_max * self.state_of_health, self.energy_min)
+
     def perform_action(self, action: Action) -> None:
         """
         Performs charging or discharging based on the action by delegating to the dynamic.
@@ -102,6 +107,13 @@ class Battery(ElementaryGridEntity):
         if action_value is None:
             action_value = 0.0
 
+        # Energy stored before the capacity shrank stays until it is discharged
+        max_energy = max(self.effective_capacity, min(self.energy_level, self.energy_max))
+        if self.energy_max > self.energy_min >= max_energy:
+            # Worn down to the minimum level: nothing left to charge or discharge
+            action_value = 0.0
+            max_energy = self.energy_max
+
         # Delegate the calculation to the dynamics
         previous_energy = self.energy_level
         self.energy_level = self.dynamics.get_value(
@@ -109,7 +121,7 @@ class Battery(ElementaryGridEntity):
             action=action_value,
             current_energy=self.energy_level,
             min_energy=self.energy_min,
-            max_energy=self.energy_max,
+            max_energy=max_energy,
             charge_rate_max=self.charge_rate_max,
             discharge_rate_max=self.discharge_rate_max,
             dt_hours=self.dt_hours
@@ -138,9 +150,9 @@ class Battery(ElementaryGridEntity):
 
         Returns:
             float: Maximum energy that can be charged, considering both
-                   the charge rate limit and remaining capacity to max.
+                   the charge rate limit and remaining effective capacity.
         """
-        remaining_capacity = self.energy_max - self.energy_level
+        remaining_capacity = max(self.effective_capacity - self.energy_level, 0.0)
         return min(self.charge_rate_max * self.dt_hours, remaining_capacity)
 
     def get_available_discharge_capacity(self) -> float:

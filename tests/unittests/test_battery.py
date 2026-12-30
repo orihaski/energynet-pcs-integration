@@ -18,6 +18,7 @@ class TestDeterministicBattery(unittest.TestCase):
         self.mock_dynamics = MagicMock()
         # Simulate get_value returning current_energy + 5 for testing
         self.mock_dynamics.get_value.side_effect = lambda **kwargs: kwargs['current_energy'] + 5
+        self.mock_dynamics.get_state_of_health.return_value = 1.0
 
         # ---------------------------
         # Configuration for Battery
@@ -149,6 +150,7 @@ class TestBattery(unittest.TestCase):
         # Mock Dynamics
         self.mock_dynamics = Mock()
         self.mock_dynamics.get_value.side_effect = lambda **kwargs: kwargs['current_energy'] + 5
+        self.mock_dynamics.get_state_of_health.return_value = 1.0
 
         # Configuration
         self.config = {
@@ -385,6 +387,77 @@ class TestStateOfHealth(unittest.TestCase):
         self.assertAlmostEqual(battery.state_of_health, 0.8)
         battery.reset()
         self.assertEqual(battery.state_of_health, 1)
+
+
+class TestCapacityFade(unittest.TestCase):
+    """Effective capacity shrinks with the state of health."""
+
+    def _make_battery(self, dynamics=None, **overrides):
+        config = {'min': 0, 'max': 100, 'init': 0, **overrides}
+        return Battery(dynamics=DeterministicBattery(dynamics or {'cycle_life': 1}), config=config)
+
+    def _cycle(self, battery):
+        battery.perform_action(Action({'value': 1000}))
+        battery.perform_action(Action({'value': -1000}))
+
+    def test_worn_battery_charges_less(self):
+        battery = self._make_battery()
+        self.assertEqual(battery.effective_capacity, 100)
+        self._cycle(battery)
+        self.assertAlmostEqual(battery.effective_capacity, 80)
+        self.assertAlmostEqual(battery.get_available_charge_capacity(), 80)
+        battery.perform_action(Action({'value': 1000}))
+        self.assertAlmostEqual(battery.energy_level, 80)
+
+    def test_cycles_use_nominal_capacity(self):
+        battery = self._make_battery()
+        self._cycle(battery)  # 200 in total
+        self._cycle(battery)  # 80 in, 80 out
+        self.assertAlmostEqual(battery.equivalent_cycles, 1.8)
+
+    def test_energy_above_faded_capacity_is_kept(self):
+        battery = self._make_battery()
+        battery.perform_action(Action({'value': 1000}))
+        self.assertLess(battery.effective_capacity, 100)
+        self.assertEqual(battery.get_available_charge_capacity(), 0)
+
+        battery.perform_action(Action({'value': 10}))
+        self.assertAlmostEqual(battery.energy_level, 100)
+        self.assertEqual(battery.energy_change, 0)
+
+        battery.perform_action(Action({'value': -5}))
+        self.assertAlmostEqual(battery.energy_level, 95)
+
+    def test_energy_above_nominal_capacity_still_raises(self):
+        battery = self._make_battery()
+        battery.reset(initial_level=150)
+        with self.assertRaises(AssertionError):
+            battery.perform_action(Action({'value': 10}))
+
+    def test_battery_worn_down_to_minimum_stops_working(self):
+        battery = self._make_battery({'cycle_life': 0.05}, min=20, init=20)
+        self._cycle(battery)
+        self.assertEqual(battery.effective_capacity, 20)
+        self.assertAlmostEqual(battery.energy_level, 20)
+        throughput = battery.energy_throughput
+        self._cycle(battery)
+        self.assertEqual(battery.energy_throughput, throughput)
+
+    def test_reset_restores_capacity(self):
+        battery = self._make_battery()
+        self._cycle(battery)
+        battery.reset(initial_level=100)
+        self.assertEqual(battery.effective_capacity, 100)
+
+    def test_no_fade_without_lifetime(self):
+        battery = self._make_battery(dynamics={'charge_efficiency': 0.9})
+        for _ in range(20):
+            self._cycle(battery)
+        self.assertEqual(battery.effective_capacity, 100)
+
+        unlimited = self._make_battery(max=float('inf'))
+        unlimited.perform_action(Action({'value': 1000}))
+        self.assertEqual(unlimited.effective_capacity, float('inf'))
 
 
 if __name__ == "__main__":

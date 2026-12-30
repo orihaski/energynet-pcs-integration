@@ -107,6 +107,25 @@ class TestConsumptionUnit(unittest.TestCase):
         self.assertEqual(self.consumption_unit._state.get_attribute('consumption'), 70.0)
         self.assertEqual(self.consumption_unit._state.get_attribute('time'), 0.7)
 
+    def test_update_clamps_consumption_above_capacity(self):
+        # Dynamics returns a value above consumption_capacity (100.0)
+        self.mock_dynamics.get_value.return_value = 150.0
+        state = State({'time': 0.5})
+        self.consumption_unit.update(state)
+
+        self.assertEqual(self.consumption_unit.current_consumption, 100.0)
+        self.assertEqual(self.consumption_unit._state.get_attribute('consumption'), 100.0)
+
+    def test_update_clamps_negative_consumption_to_zero(self):
+        # Dynamics returns a negative value
+        self.mock_dynamics.get_value.return_value = -20.0
+        state = State({'time': 0.5})
+        self.consumption_unit.update(state)
+
+        self.assertEqual(self.consumption_unit.current_consumption, 0.0)
+        self.assertEqual(self.consumption_unit._state.get_attribute('consumption'), 0.0)
+
+
 
 class TestModelDrivenConsumptionDynamics(unittest.TestCase):
     """Test suite for ModelDrivenConsumptionDynamics class."""
@@ -372,6 +391,219 @@ class TestModelDrivenConsumptionDynamics(unittest.TestCase):
         # Test a different day
         date_str, time_str = dynamics._convert_time_to_datetime(10.0)
         self.assertEqual(date_str, '2024-06-25')
+
+    def test_yaml_consumption_loads_once_and_validates_init(self):
+        from unittest.mock import patch
+        import pytest
+        from energy_net.grid_entities.consumption.consumption_dynamics import (
+            YAML_DataConsumptionDynamics,
+        )
+
+        with pytest.raises(ValueError, match="No data file specified"):
+            YAML_DataConsumptionDynamics({})
+
+        fake_data = {0.0: 10.0, 0.5: 20.0, 1.0: 10.0}
+        with patch(
+                "energy_net.grid_entities.consumption.consumption_dynamics._load_consumption_data",
+                return_value=fake_data,
+        ) as mock_load:
+            dynamics = YAML_DataConsumptionDynamics({
+                "data_file": "dummy.yaml",
+                "scale_factor": 2.0,
+            })
+
+            assert dynamics.get_value(time=0.0) == pytest.approx(20.0)
+            assert dynamics.get_value(time=0.25) == pytest.approx(30.0)
+            assert dynamics.get_value(time=0.5) == pytest.approx(40.0)
+            mock_load.assert_called_once_with("dummy.yaml")
+
+    def test_gaussian_noise_reproducible_and_bounded(self):
+        import pytest
+        from energy_net.foundation.model import State
+        from energy_net.grid_entities.consumption.consumption_dynamics import (
+            ConstantConsumptionDynamics,
+        )
+        from energy_net.grid_entities.consumption.consumption_unit import (
+            ConsumptionUnit,
+        )
+
+        dynamics = ConstantConsumptionDynamics({"base_load": 5.0})
+
+        with pytest.raises(ValueError, match="non-negative"):
+            ConsumptionUnit(dynamics, {"consumption_capacity": 10.0, "noise_std": -0.5})
+
+        unit1 = ConsumptionUnit(
+            dynamics, {"consumption_capacity": 10.0, "noise_std": 1.0, "noise_seed": 42}
+        )
+        unit2 = ConsumptionUnit(
+            dynamics, {"consumption_capacity": 10.0, "noise_std": 1.0, "noise_seed": 42}
+        )
+
+        vals1, vals2 = [], []
+        for _ in range(10):
+            unit1.update(State({"time": 0.0}))
+            unit2.update(State({"time": 0.0}))
+            vals1.append(unit1.get_state())
+            vals2.append(unit2.get_state())
+
+        assert vals1 == vals2
+        assert any(v != 5.0 for v in vals1)
+
+        noisy_unit = ConsumptionUnit(
+            dynamics, {"consumption_capacity": 10.0, "noise_std": 50.0, "noise_seed": 7}
+        )
+        for _ in range(30):
+            noisy_unit.update(State({"time": 0.0}))
+            assert 0.0 <= noisy_unit.get_state() <= 10.0
+
+class _DummyDynamics:
+    """Minimal dynamics stub for testing strategic consumption cleanly."""
+    def __init__(self, value: float = 2.0):
+        self.value = value
+        self.reset_called = False
+
+    def get_value(self, time: float = 0.0, action: float = 0.0) -> float:
+        return self.value
+
+    def reset(self) -> None:
+        self.reset_called = True
+
+
+class TestStrategicConsumption(unittest.TestCase):
+
+    def test_default_backward_compatibility(self):
+        unit = ConsumptionUnit(
+            dynamics=_DummyDynamics(3.0),
+            config={'consumption_capacity': 10.0}
+        )
+        unit.update(State({'time': 0.1}), Action({'strategic_consumption': 5.0}))
+
+        self.assertAlmostEqual(unit.get_state(), 3.0)
+        self.assertAlmostEqual(unit.strategic_consumption, 0.0)
+        self.assertIsNone(unit.remaining_strategic_demand)
+
+    def test_breakdown_and_pending_action_consumed_once(self):
+        unit = ConsumptionUnit(
+            dynamics=_DummyDynamics(2.0),
+            config={
+                'consumption_capacity': 10.0,
+                'constant_consumption': 1.0,
+                'max_strategic_consumption': 4.0,
+            }
+        )
+        unit.perform_action(Action({'strategic_consumption': 3.0}))
+        unit.update(State({'time': 0.2}))
+
+        self.assertAlmostEqual(unit.variable_consumption, 2.0)
+        self.assertAlmostEqual(unit.baseline_consumption, 3.0)
+        self.assertAlmostEqual(unit.strategic_consumption, 3.0)
+        self.assertAlmostEqual(unit.get_state(), 6.0)
+        self.assertAlmostEqual(unit._state.get_attribute('baseline_consumption'), 3.0)
+        self.assertAlmostEqual(unit._state.get_attribute('strategic_consumption'), 3.0)
+
+        # Next step without action should NOT reuse the previous pending_action
+        unit.update(State({'time': 0.3}))
+        self.assertAlmostEqual(unit.strategic_consumption, 0.0)
+        self.assertAlmostEqual(unit.get_state(), 3.0)
+
+    def test_value_key_fallback_and_negative_action_clamped(self):
+        unit = ConsumptionUnit(
+            dynamics=_DummyDynamics(1.0),
+            config={
+                'consumption_capacity': 10.0,
+                'max_strategic_consumption': 4.0,
+            }
+        )
+        unit.update(State({'time': 0.1}), Action({'value': 2.5}))
+        self.assertAlmostEqual(unit.strategic_consumption, 2.5)
+
+        unit.update(State({'time': 0.2}), Action({'strategic_consumption': -3.0}))
+        self.assertAlmostEqual(unit.strategic_consumption, 0.0)
+
+    def test_step_cap_and_main_capacity_cap(self):
+        # Limited by max_strategic_consumption (4.0)
+        unit_device_cap = ConsumptionUnit(
+            dynamics=_DummyDynamics(2.0),
+            config={
+                'consumption_capacity': 10.0,
+                'max_strategic_consumption': 4.0,
+            }
+        )
+        unit_device_cap.update(State({'time': 0.1}), Action({'strategic_consumption': 7.0}))
+        self.assertAlmostEqual(unit_device_cap.strategic_consumption, 4.0)
+        self.assertAlmostEqual(unit_device_cap.get_state(), 6.0)
+
+        # Limited by remaining house capacity (10.0 - 8.0 = 2.0)
+        unit_house_cap = ConsumptionUnit(
+            dynamics=_DummyDynamics(8.0),
+            config={
+                'consumption_capacity': 10.0,
+                'max_strategic_consumption': 4.0,
+            }
+        )
+        unit_house_cap.update(State({'time': 0.1}), Action({'strategic_consumption': 4.0}))
+        self.assertAlmostEqual(unit_house_cap.baseline_consumption, 8.0)
+        self.assertAlmostEqual(unit_house_cap.strategic_consumption, 2.0)
+        self.assertAlmostEqual(unit_house_cap.get_state(), 10.0)
+
+    def test_daily_demand_quota_tracking(self):
+        unit = ConsumptionUnit(
+            dynamics=_DummyDynamics(1.0),
+            config={
+                'consumption_capacity': 10.0,
+                'max_strategic_consumption': 4.0,
+                'strategic_daily_demand': 6.0,
+            }
+        )
+        # Step 1: full 4.0 allowed -> 2.0 remaining
+        unit.update(State({'time': 0.1}), Action({'strategic_consumption': 4.0}))
+        self.assertAlmostEqual(unit.strategic_consumption, 4.0)
+        self.assertAlmostEqual(unit.remaining_strategic_demand, 2.0)
+
+        # Step 2: clipped to remaining 2.0 -> 0.0 remaining
+        unit.update(State({'time': 0.2}), Action({'strategic_consumption': 4.0}))
+        self.assertAlmostEqual(unit.strategic_consumption, 2.0)
+        self.assertAlmostEqual(unit.remaining_strategic_demand, 0.0)
+
+        # Step 3: quota exhausted -> 0.0
+        unit.update(State({'time': 0.3}), Action({'strategic_consumption': 4.0}))
+        self.assertAlmostEqual(unit.strategic_consumption, 0.0)
+        self.assertAlmostEqual(unit.remaining_strategic_demand, 0.0)
+
+    def test_reset_restores_quota_clears_pending_and_resets_dynamics(self):
+        dynamics = _DummyDynamics(2.0)
+        unit = ConsumptionUnit(
+            dynamics=dynamics,
+            config={
+                'consumption_capacity': 10.0,
+                'max_strategic_consumption': 4.0,
+                'strategic_daily_demand': 5.0,
+            }
+        )
+        unit.update(State({'time': 0.1}), Action({'strategic_consumption': 3.0}))
+        self.assertAlmostEqual(unit.remaining_strategic_demand, 2.0)
+
+        # Leave a pending action before reset
+        unit.perform_action(Action({'strategic_consumption': 2.0}))
+        unit.reset()
+
+        self.assertTrue(dynamics.reset_called)
+        self.assertAlmostEqual(unit.get_state(), 0.0)
+        self.assertAlmostEqual(unit.remaining_strategic_demand, 5.0)
+        self.assertIsNone(unit._state.get_attribute('pending_action'))
+
+        # Verify pending action did not leak into the new day
+        unit.update(State({'time': 0.0}))
+        self.assertAlmostEqual(unit.strategic_consumption, 0.0)
+
+    def test_negative_config_values_raise(self):
+        for bad_key in ('constant_consumption', 'max_strategic_consumption', 'strategic_daily_demand'):
+            with self.assertRaises(ValueError):
+                ConsumptionUnit(
+                    dynamics=_DummyDynamics(1.0),
+                    config={'consumption_capacity': 10.0, bad_key: -1.0}
+                )
+
 
 if __name__ == '__main__':
     unittest.main()

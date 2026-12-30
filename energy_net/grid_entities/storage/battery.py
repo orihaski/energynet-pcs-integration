@@ -84,6 +84,11 @@ class Battery(ElementaryGridEntity):
         """
         return self.energy_throughput / (2 * self.energy_max)
 
+    @property
+    def state_of_health(self) -> float:
+        """Remaining fraction of the nominal capacity, as defined by the dynamics."""
+        return self.dynamics.get_state_of_health(self.equivalent_cycles)
+
     def perform_action(self, action: Action) -> None:
         """
         Performs charging or discharging based on the action by delegating to the dynamic.

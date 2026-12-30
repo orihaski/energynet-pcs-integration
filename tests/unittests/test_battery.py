@@ -347,5 +347,45 @@ class TestBatteryThroughput(unittest.TestCase):
         self.assertEqual(battery.equivalent_cycles, 0)
 
 
+class TestStateOfHealth(unittest.TestCase):
+    """State of health as a function of equivalent full cycles."""
+
+    def test_cycle_life_is_cycles_to_80_percent(self):
+        dynamics = DeterministicBattery({'cycle_life': 6000})
+        self.assertEqual(dynamics.get_state_of_health(0), 1)
+        self.assertAlmostEqual(dynamics.get_state_of_health(3000), 0.8 ** 0.5)
+        self.assertAlmostEqual(dynamics.get_state_of_health(6000), 0.8)
+
+    def test_lifetime_constant_can_be_set_directly(self):
+        dynamics = DeterministicBattery({'lifetime_constant': 6000})
+        self.assertAlmostEqual(dynamics.get_state_of_health(6000), 0.3679, places=4)
+
+    def test_no_decay_by_default(self):
+        dynamics = DeterministicBattery({})
+        self.assertEqual(dynamics.get_state_of_health(1e6), 1)
+
+    def test_both_parameters_raise(self):
+        with self.assertRaisesRegex(ValueError, 'cycle_life'):
+            DeterministicBattery({'cycle_life': 6000, 'lifetime_constant': 100})
+
+    def test_non_positive_cycle_life_raises(self):
+        for cycle_life in (0, -10):
+            with self.subTest(cycle_life=cycle_life):
+                with self.assertRaises(AssertionError):
+                    DeterministicBattery({'cycle_life': cycle_life})
+
+    def test_battery_health_follows_usage_and_reset(self):
+        battery = Battery(
+            dynamics=DeterministicBattery({'cycle_life': 1}),
+            config={'min': 0, 'max': 100, 'init': 0}
+        )
+        self.assertEqual(battery.state_of_health, 1)
+        battery.perform_action(Action({'value': 100}))
+        battery.perform_action(Action({'value': -100}))
+        self.assertAlmostEqual(battery.state_of_health, 0.8)
+        battery.reset()
+        self.assertEqual(battery.state_of_health, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -4,6 +4,9 @@ import math
 import numpy as np
 from energy_net.common import defs
 
+# State of health at which manufacturers rate a battery's cycle life
+RATED_END_OF_LIFE_SOH = 0.8
+
 
 class DeterministicBattery(EnergyDynamics):
     """
@@ -22,17 +25,28 @@ class DeterministicBattery(EnergyDynamics):
                 Optional parameters with defaults:
                 - charge_efficiency (float): Efficiency factor for charging (default: 1.0, range: 0 < x <= 1).
                 - discharge_efficiency (float): Efficiency factor for discharging (default: 1.0, range: 0 < x <= 1).
-                - lifetime_constant (float): Lifetime constant representing the rate of decay (default: inf, no decay).
+                - cycle_life (float): Equivalent full cycles until the state of health drops to 80%,
+                  as in manufacturer data sheets. Sets lifetime_constant.
+                - lifetime_constant (float): Equivalent full cycles until the state of health drops to 1/e (~37%)
+                  (default: inf, no decay).
 
         Raises:
             AssertionError: If any parameter value is invalid.
+            ValueError: If both cycle_life and lifetime_constant are given.
         """
         self.model_parameters = model_parameters
 
         # Set parameters with least restrictive defaults
         charge_efficiency = model_parameters.get('charge_efficiency', 1.0)
         discharge_efficiency = model_parameters.get('discharge_efficiency', 1.0)
-        lifetime_constant = model_parameters.get('lifetime_constant', float('inf'))
+        if 'cycle_life' in model_parameters:
+            if 'lifetime_constant' in model_parameters:
+                raise ValueError("Set either cycle_life or lifetime_constant, not both.")
+            cycle_life = model_parameters['cycle_life']
+            assert cycle_life > 0, "cycle_life must be positive."
+            lifetime_constant = cycle_life / -math.log(RATED_END_OF_LIFE_SOH)
+        else:
+            lifetime_constant = model_parameters.get('lifetime_constant', float('inf'))
 
         # Validate parameter values
         assert 0 < charge_efficiency <= 1, "charge_efficiency must be in the range (0, 1]."
@@ -121,6 +135,18 @@ class DeterministicBattery(EnergyDynamics):
         # If decay affects energy_capacity, implement it here or adjust as per project design
 
         return new_energy
+
+    def get_state_of_health(self, equivalent_cycles: float) -> float:
+        """
+        Calculates the remaining fraction of the nominal capacity.
+
+        Args:
+            equivalent_cycles (float): Equivalent full cycles the battery has gone through.
+
+        Returns:
+            float: State of health, from 1 (new) down towards 0.
+        """
+        return self.exp_mult(1.0, self.lifetime_constant, equivalent_cycles)
 
     @staticmethod
     def exp_mult(x: float, lifetime_constant: float, current_time_step: int) -> float:

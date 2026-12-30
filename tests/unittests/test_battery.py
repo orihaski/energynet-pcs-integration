@@ -84,6 +84,54 @@ class TestDeterministicBattery(unittest.TestCase):
         )
         self.assertEqual(energy, 50)
 
+    def test_get_value_charge_clipped_to_rate_limit(self):
+        energy = self.dynamics.get_value(
+            time=0.1,
+            action=100,
+            current_energy=50,
+            min_energy=0,
+            max_energy=100,
+            charge_rate_max=15,
+            discharge_rate_max=20
+        )
+        expected = 50 + 15 * self.dynamics.charge_efficiency
+        self.assertAlmostEqual(energy, expected)
+
+    def test_get_value_discharge_clipped_to_rate_limit(self):
+        energy = self.dynamics.get_value(
+            time=0.1,
+            action=-100,
+            current_energy=50,
+            min_energy=0,
+            max_energy=100,
+            charge_rate_max=15,
+            discharge_rate_max=20
+        )
+        expected = 50 - 20 / self.dynamics.discharge_efficiency
+        self.assertAlmostEqual(energy, expected)
+
+    def test_get_value_negative_rate_limit_raises(self):
+        with self.assertRaises(AssertionError):
+            self.dynamics.get_value(
+                time=0.1,
+                action=10,
+                current_energy=50,
+                min_energy=0,
+                max_energy=100,
+                charge_rate_max=-5,
+                discharge_rate_max=20
+            )
+        with self.assertRaises(AssertionError):
+            self.dynamics.get_value(
+                time=0.1,
+                action=-10,
+                current_energy=50,
+                min_energy=0,
+                max_energy=100,
+                charge_rate_max=15,
+                discharge_rate_max=-5
+            )
+
     def test_exp_mult_clamping(self):
         # Exponent > 100 should clamp
         val = self.dynamics.exp_mult(10, 1, 2000)

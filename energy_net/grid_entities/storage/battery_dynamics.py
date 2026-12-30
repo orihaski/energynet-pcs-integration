@@ -1,6 +1,7 @@
 from typing import Any, Dict
 from energy_net.foundation.dynamics import EnergyDynamics
 import math
+import numpy as np
 from energy_net.common import defs
 
 
@@ -57,6 +58,7 @@ class DeterministicBattery(EnergyDynamics):
             **kwargs:
                 - time (float): Current time as a fraction of the day (0 to 1).
                 - action (float): Charging (+) or discharging (-) power (MW).
+                  Values beyond the rate limits are clipped to them.
                 - current_energy (float): Current energy level (MWh).
                 - min_energy (float): Minimum energy level (MWh).
                 - max_energy (float): Maximum energy level (MWh).
@@ -67,7 +69,7 @@ class DeterministicBattery(EnergyDynamics):
             float: Updated energy level in MWh.
 
         Raises:
-            AssertionError: If required arguments are missing.
+            AssertionError: If required arguments are missing or a rate limit is negative.
             ValueError: If the adjusted action value is invalid.
         """
         # Extract required parameters from kwargs
@@ -89,19 +91,19 @@ class DeterministicBattery(EnergyDynamics):
         # Validate state parameters
         assert max_energy > min_energy, "max_energy must be greater than min_energy."
         assert min_energy <= current_energy <= max_energy, "current_energy must be within [min_energy, max_energy]."
+        assert charge_rate_max >= 0 and discharge_rate_max >= 0, "Rate limits must be non-negative."
+
+        # Limit the requested action to what the battery can physically do
+        action = np.clip(action, -discharge_rate_max, charge_rate_max)
 
         # Apply charging or discharging efficiency
         if action > 0:
-            assert action <= charge_rate_max, "Charging action exceeds maximum charge rate."
             # Charging
-            charge_power = min(action, charge_rate_max)
-            energy_change = charge_power * self.charge_efficiency
+            energy_change = action * self.charge_efficiency
             new_energy = min(current_energy + energy_change, max_energy)
         elif action < 0:
-            assert abs(action) <= discharge_rate_max, "Discharging action exceeds maximum discharge rate."
             # Discharging
-            discharge_power = min(abs(action), discharge_rate_max)
-            energy_change = discharge_power / self.discharge_efficiency
+            energy_change = abs(action) / self.discharge_efficiency
             new_energy = max(current_energy - energy_change, min_energy)
         else:
             # No action

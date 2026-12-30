@@ -24,8 +24,6 @@ class TestDeterministicBattery(unittest.TestCase):
             'max': 100,
             'charge_rate_max': 10,
             'discharge_rate_max': 10,
-            'charge_efficiency': 0.9,
-            'discharge_efficiency': 0.8,
             'init': 50
         }
 
@@ -155,8 +153,6 @@ class TestBattery(unittest.TestCase):
             'max': 100,
             'charge_rate_max': 10,
             'discharge_rate_max': 10,
-            'charge_efficiency': 0.9,
-            'discharge_efficiency': 0.8,
             'init': 50
         }
 
@@ -188,6 +184,24 @@ class TestBattery(unittest.TestCase):
         # No action means no energy change
         self.battery.update(state)
         self.assertEqual(self.battery.energy_level, 50)
+
+    def test_efficiencies_come_from_dynamics(self):
+        dynamics = DeterministicBattery({
+            'charge_efficiency': 0.9,
+            'discharge_efficiency': 0.8
+        })
+        battery = Battery(dynamics=dynamics, config=self.config)
+        self.assertEqual(battery.charge_efficiency, 0.9)
+        self.assertEqual(battery.discharge_efficiency, 0.8)
+
+    def test_efficiency_in_config_raises(self):
+        for key in ('charge_efficiency', 'discharge_efficiency'):
+            with self.subTest(key=key):
+                with self.assertRaisesRegex(ValueError, key):
+                    Battery(
+                        dynamics=self.mock_dynamics,
+                        config={**self.config, key: 0.9}
+                    )
 
     def test_reset_default(self):
         self.battery.energy_level = 10

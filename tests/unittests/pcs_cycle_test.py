@@ -26,8 +26,6 @@ class TestPCSUnitSimulation(unittest.TestCase):
             "max": 1e6,
             "charge_rate_max": 1e5,
             "discharge_rate_max": 1e5,
-            "charge_efficiency": 1.0,
-            "discharge_efficiency": 1.0,
             "init": 5e5
         }
         self.battery = Battery(dynamics=battery_dynamics, config=battery_config)

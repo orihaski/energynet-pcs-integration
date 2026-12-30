@@ -21,19 +21,26 @@ class Battery(ElementaryGridEntity):
                 - max: Maximum energy level (default: inf)
                 - charge_rate_max: Maximum charge rate (default: inf)
                 - discharge_rate_max: Maximum discharge rate (default: inf)
-                - charge_efficiency: Charging efficiency (default: 1.0)
-                - discharge_efficiency: Discharging efficiency (default: 1.0)
                 - init: Initial energy level (default: 0.0)
+                Efficiencies are not accepted here; they belong to the dynamics.
+
+        Raises:
+            ValueError: If config contains an efficiency parameter.
         """
         super().__init__(dynamics)
+
+        for key in ('charge_efficiency', 'discharge_efficiency'):
+            if key in config:
+                raise ValueError(
+                    f"'{key}' must be set in the dynamics' model_parameters, "
+                    "not in the Battery config."
+                )
 
         # Set parameters with least restrictive defaults
         self.energy_min: float = config.get('min', 0.0)
         self.energy_max: float = config.get('max', float('inf'))
         self.charge_rate_max: float = config.get('charge_rate_max', float('inf'))
         self.discharge_rate_max: float = config.get('discharge_rate_max', float('inf'))
-        self.charge_efficiency: float = config.get('charge_efficiency', 1.0)
-        self.discharge_efficiency: float = config.get('discharge_efficiency', 1.0)
         self.initial_energy: float = config.get('init', 0.0)
         self.energy_level: float = self.initial_energy
         self.energy_change: float = 0.0
@@ -49,6 +56,16 @@ class Battery(ElementaryGridEntity):
             'time': self.current_time,
             **state_config  # Allow users to add custom state attributes
         })
+
+    @property
+    def charge_efficiency(self) -> float:
+        """Charging efficiency, as defined by the dynamics."""
+        return self.dynamics.charge_efficiency
+
+    @property
+    def discharge_efficiency(self) -> float:
+        """Discharging efficiency, as defined by the dynamics."""
+        return self.dynamics.discharge_efficiency
 
     def perform_action(self, action: Action) -> None:
         """

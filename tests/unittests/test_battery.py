@@ -19,6 +19,7 @@ class TestDeterministicBattery(unittest.TestCase):
         # Simulate get_value returning current_energy + 5 for testing
         self.mock_dynamics.get_value.side_effect = lambda **kwargs: kwargs['current_energy'] + 5
         self.mock_dynamics.get_state_of_health.return_value = 1.0
+        self.mock_dynamics.get_wear.return_value = 0.0
 
         # ---------------------------
         # Configuration for Battery
@@ -151,6 +152,7 @@ class TestBattery(unittest.TestCase):
         self.mock_dynamics = Mock()
         self.mock_dynamics.get_value.side_effect = lambda **kwargs: kwargs['current_energy'] + 5
         self.mock_dynamics.get_state_of_health.return_value = 1.0
+        self.mock_dynamics.get_wear.return_value = 0.0
 
         # Configuration
         self.config = {
@@ -458,6 +460,68 @@ class TestCapacityFade(unittest.TestCase):
         unlimited = self._make_battery(max=float('inf'))
         unlimited.perform_action(Action({'value': 1000}))
         self.assertEqual(unlimited.effective_capacity, float('inf'))
+
+
+class TestDepthOfDischarge(unittest.TestCase):
+    """Deep discharge wears more than shallow discharge."""
+
+    def _make_battery(self, **overrides):
+        dynamics = DeterministicBattery({'dod_exponent': 2, **overrides})
+        return Battery(dynamics=dynamics, config={'min': 0, 'max': 100, 'init': 100})
+
+    def _cycle(self, battery, energy):
+        battery.perform_action(Action({'value': -energy}))
+        battery.perform_action(Action({'value': energy}))
+
+    def test_two_half_cycles_wear_less_than_one_full(self):
+        full = self._make_battery()
+        self._cycle(full, 100)
+        self.assertAlmostEqual(full.wear, 1)
+
+        halves = self._make_battery()
+        self._cycle(halves, 50)
+        self.assertAlmostEqual(halves.wear, 0.25)
+        self._cycle(halves, 50)
+        self.assertAlmostEqual(halves.wear, 0.5)
+
+        self.assertAlmostEqual(halves.energy_throughput, full.energy_throughput)
+        self.assertAlmostEqual(halves.equivalent_cycles, full.equivalent_cycles)
+
+    def test_same_energy_wears_more_when_emptier(self):
+        dynamics = DeterministicBattery({'dod_exponent': 2})
+        self.assertGreater(dynamics.get_wear(20, 10, 100), dynamics.get_wear(90, 80, 100))
+
+    def test_splitting_a_move_keeps_its_wear(self):
+        dynamics = DeterministicBattery({'dod_exponent': 1.5})
+        split = sum(dynamics.get_wear(e, e - 10, 100) for e in range(100, 0, -10))
+        self.assertAlmostEqual(split, dynamics.get_wear(100, 0, 100))
+
+    def test_default_ignores_depth(self):
+        battery = Battery(
+            dynamics=DeterministicBattery({}),
+            config={'min': 0, 'max': 100, 'init': 30}
+        )
+        self._cycle(battery, 20)
+        self.assertAlmostEqual(battery.wear, battery.equivalent_cycles)
+
+    def test_health_follows_wear_and_reset(self):
+        battery = self._make_battery(cycle_life=0.25)
+        self._cycle(battery, 50)
+        self.assertAlmostEqual(battery.wear, 0.25, delta=0.05)
+        self.assertEqual(
+            battery.state_of_health, battery.dynamics.get_state_of_health(battery.wear)
+        )
+        battery.reset()
+        self.assertEqual(battery.wear, 0)
+        self.assertEqual(battery.state_of_health, 1)
+
+    def test_infinite_capacity_has_no_wear(self):
+        dynamics = DeterministicBattery({'dod_exponent': 2})
+        self.assertEqual(dynamics.get_wear(10, 0, float('inf')), 0)
+
+    def test_exponent_below_one_raises(self):
+        with self.assertRaises(AssertionError):
+            DeterministicBattery({'dod_exponent': 0.5})
 
 
 if __name__ == "__main__":

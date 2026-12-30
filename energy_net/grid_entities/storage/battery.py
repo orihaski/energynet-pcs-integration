@@ -51,6 +51,8 @@ class Battery(ElementaryGridEntity):
         self.energy_change: float = 0.0
         # Total energy moved in and out of the cells since the last reset
         self.energy_throughput: float = 0.0
+        # Total wear since the last reset, in full-depth cycles
+        self.wear: float = 0.0
         self.current_time: float = 0.0
 
 
@@ -87,7 +89,7 @@ class Battery(ElementaryGridEntity):
     @property
     def state_of_health(self) -> float:
         """Remaining fraction of the nominal capacity, as defined by the dynamics."""
-        return self.dynamics.get_state_of_health(self.equivalent_cycles)
+        return self.dynamics.get_state_of_health(self.wear)
 
     @property
     def effective_capacity(self) -> float:
@@ -129,6 +131,7 @@ class Battery(ElementaryGridEntity):
         self.energy_change = self.energy_level - previous_energy
         # Count the actual change, after rate and capacity limits
         self.energy_throughput += abs(self.energy_change)
+        self.wear += self.dynamics.get_wear(previous_energy, self.energy_level, self.energy_max)
 
         # Update internal state
         self._state.set_attribute('energy_level', self.energy_level)
@@ -227,6 +230,7 @@ class Battery(ElementaryGridEntity):
 
         self.energy_change = 0.0
         self.energy_throughput = 0.0
+        self.wear = 0.0
         self.current_time = 0.0
 
         # Reset internal state

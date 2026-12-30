@@ -25,10 +25,12 @@ class DeterministicBattery(EnergyDynamics):
                 Optional parameters with defaults:
                 - charge_efficiency (float): Efficiency factor for charging (default: 1.0, range: 0 < x <= 1).
                 - discharge_efficiency (float): Efficiency factor for discharging (default: 1.0, range: 0 < x <= 1).
-                - cycle_life (float): Equivalent full cycles until the state of health drops to 80%,
+                - cycle_life (float): Full-depth cycles until the state of health drops to 80%,
                   as in manufacturer data sheets. Sets lifetime_constant.
-                - lifetime_constant (float): Equivalent full cycles until the state of health drops to 1/e (~37%)
+                - lifetime_constant (float): Full-depth cycles until the state of health drops to 1/e (~37%)
                   (default: inf, no decay).
+                - dod_exponent (float): How strongly depth of discharge increases wear (default: 1.0, range: x >= 1).
+                  A cycle from full down to depth d wears like d ** dod_exponent full cycles; 1 ignores depth.
 
         Raises:
             AssertionError: If any parameter value is invalid.
@@ -47,21 +49,25 @@ class DeterministicBattery(EnergyDynamics):
             lifetime_constant = cycle_life / -math.log(RATED_END_OF_LIFE_SOH)
         else:
             lifetime_constant = model_parameters.get('lifetime_constant', float('inf'))
+        dod_exponent = model_parameters.get('dod_exponent', 1.0)
 
         # Validate parameter values
         assert 0 < charge_efficiency <= 1, "charge_efficiency must be in the range (0, 1]."
         assert 0 < discharge_efficiency <= 1, "discharge_efficiency must be in the range (0, 1]."
         assert lifetime_constant > 0, "lifetime_constant must be positive."
+        assert dod_exponent >= 1, "dod_exponent must be at least 1."
 
         self.charge_efficiency = charge_efficiency
         self.discharge_efficiency = discharge_efficiency
         self.lifetime_constant = lifetime_constant
+        self.dod_exponent = dod_exponent
 
         # Store initial parameters for reset
         self.initial_parameters = {
             'charge_efficiency': charge_efficiency,
             'discharge_efficiency': discharge_efficiency,
-            'lifetime_constant': lifetime_constant
+            'lifetime_constant': lifetime_constant,
+            'dod_exponent': dod_exponent
         }
 
     def get_value(self, **kwargs) -> float:
@@ -136,17 +142,40 @@ class DeterministicBattery(EnergyDynamics):
 
         return new_energy
 
-    def get_state_of_health(self, equivalent_cycles: float) -> float:
+    def get_wear(self, previous_energy: float, new_energy: float, capacity: float) -> float:
+        """
+        Calculates the wear of moving between two energy levels.
+
+        The same energy wears more when the battery is emptier. Charging and
+        discharging between the same levels wear equally, and splitting a
+        move into smaller steps does not change its total wear.
+
+        Args:
+            previous_energy (float): Energy level before the move (MWh).
+            new_energy (float): Energy level after the move (MWh).
+            capacity (float): Nominal capacity (MWh).
+
+        Returns:
+            float: Wear in full-depth cycles. 0 for infinite capacity.
+        """
+        if math.isinf(capacity):
+            return 0.0
+        previous_depth = 1 - previous_energy / capacity
+        new_depth = 1 - new_energy / capacity
+        # A full cycle passes each depth twice, once in each direction
+        return abs(new_depth ** self.dod_exponent - previous_depth ** self.dod_exponent) / 2
+
+    def get_state_of_health(self, wear: float) -> float:
         """
         Calculates the remaining fraction of the nominal capacity.
 
         Args:
-            equivalent_cycles (float): Equivalent full cycles the battery has gone through.
+            wear (float): Accumulated wear in full-depth cycles.
 
         Returns:
             float: State of health, from 1 (new) down towards 0.
         """
-        return self.exp_mult(1.0, self.lifetime_constant, equivalent_cycles)
+        return self.exp_mult(1.0, self.lifetime_constant, wear)
 
     @staticmethod
     def exp_mult(x: float, lifetime_constant: float, current_time_step: int) -> float:
@@ -190,3 +219,4 @@ class DeterministicBattery(EnergyDynamics):
         self.charge_efficiency = self.initial_parameters['charge_efficiency']
         self.discharge_efficiency = self.initial_parameters['discharge_efficiency']
         self.lifetime_constant = self.initial_parameters['lifetime_constant']
+        self.dod_exponent = self.initial_parameters['dod_exponent']

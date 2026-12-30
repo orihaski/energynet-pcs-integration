@@ -284,5 +284,68 @@ class TestBatteryTimeStep(unittest.TestCase):
                     self._make_battery(dt_hours=dt_hours)
 
 
+class TestBatteryThroughput(unittest.TestCase):
+    """Energy throughput and equivalent full cycles."""
+
+    def _make_battery(self, efficiencies=None, **overrides):
+        config = {'min': 0, 'max': 100, 'init': 0, **overrides}
+        return Battery(dynamics=DeterministicBattery(efficiencies or {}), config=config)
+
+    def test_full_charge_and_discharge_is_one_cycle(self):
+        battery = self._make_battery()
+        self.assertEqual(battery.equivalent_cycles, 0)
+        battery.perform_action(Action({'value': 100}))
+        self.assertAlmostEqual(battery.equivalent_cycles, 0.5)
+        battery.perform_action(Action({'value': -100}))
+        self.assertAlmostEqual(battery.energy_throughput, 200)
+        self.assertAlmostEqual(battery.equivalent_cycles, 1)
+
+    def test_counts_actual_change_not_request(self):
+        rate_limited = self._make_battery(charge_rate_max=10)
+        rate_limited.perform_action(Action({'value': 30}))
+        self.assertAlmostEqual(rate_limited.energy_throughput, 10)
+
+        nearly_full = self._make_battery(init=95)
+        nearly_full.perform_action(Action({'value': 30}))
+        self.assertAlmostEqual(nearly_full.energy_throughput, 5)
+
+    def test_counts_energy_inside_the_cells(self):
+        battery = self._make_battery(
+            {'charge_efficiency': 0.9, 'discharge_efficiency': 0.8}, init=50
+        )
+        battery.perform_action(Action({'value': 10}))
+        battery.perform_action(Action({'value': -10}))
+        self.assertAlmostEqual(battery.energy_throughput, 10 * 0.9 + 10 / 0.8)
+
+    def test_counts_action_and_automatic_distribution(self):
+        battery = self._make_battery(init=50, dt_hours=0.5)
+        consumer = MagicMock(spec=ConsumptionUnit)
+        consumer.get_state.return_value = 3
+        pcs = PCSUnit(storage_units=[battery], consumption_units=[consumer])
+        # Charge 5, then discharge 3 to cover the consumption
+        pcs.update(State({'time': 0.0}), {'Battery_0': Action({'value': 10})})
+        self.assertAlmostEqual(battery.energy_level, 52)
+        self.assertAlmostEqual(battery.energy_throughput, 8)
+
+    def test_idle_step_adds_nothing(self):
+        battery = self._make_battery()
+        battery.perform_action(Action({'value': 10}))
+        battery.update(State({'time': 0.1}), Action({'value': 0}))
+        self.assertAlmostEqual(battery.energy_throughput, 10)
+
+    def test_reset_clears_and_is_not_counted(self):
+        battery = self._make_battery()
+        battery.perform_action(Action({'value': 10}))
+        battery.reset(initial_level=80)
+        self.assertEqual(battery.energy_throughput, 0)
+        self.assertEqual(battery.equivalent_cycles, 0)
+
+    def test_infinite_capacity_has_no_cycles(self):
+        battery = self._make_battery(max=float('inf'))
+        battery.perform_action(Action({'value': 10}))
+        self.assertAlmostEqual(battery.energy_throughput, 10)
+        self.assertEqual(battery.equivalent_cycles, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

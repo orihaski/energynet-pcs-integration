@@ -49,6 +49,8 @@ class Battery(ElementaryGridEntity):
             raise ValueError("dt_hours must be positive.")
         self.energy_level: float = self.initial_energy
         self.energy_change: float = 0.0
+        # Total energy moved in and out of the cells since the last reset
+        self.energy_throughput: float = 0.0
         self.current_time: float = 0.0
 
 
@@ -71,6 +73,16 @@ class Battery(ElementaryGridEntity):
     def discharge_efficiency(self) -> float:
         """Discharging efficiency, as defined by the dynamics."""
         return self.dynamics.discharge_efficiency
+
+    @property
+    def equivalent_cycles(self) -> float:
+        """
+        Number of equivalent full cycles since the last reset.
+
+        One cycle is a full charge plus a full discharge of the nominal
+        capacity. Always 0 for a battery with infinite capacity.
+        """
+        return self.energy_throughput / (2 * self.energy_max)
 
     def perform_action(self, action: Action) -> None:
         """
@@ -98,6 +110,8 @@ class Battery(ElementaryGridEntity):
             dt_hours=self.dt_hours
         )
         self.energy_change = self.energy_level - previous_energy
+        # Count the actual change, after rate and capacity limits
+        self.energy_throughput += abs(self.energy_change)
 
         # Update internal state
         self._state.set_attribute('energy_level', self.energy_level)
@@ -195,6 +209,7 @@ class Battery(ElementaryGridEntity):
             self.energy_level = self.initial_energy
 
         self.energy_change = 0.0
+        self.energy_throughput = 0.0
         self.current_time = 0.0
 
         # Reset internal state

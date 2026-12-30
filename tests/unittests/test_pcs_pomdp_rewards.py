@@ -173,3 +173,24 @@ def test_rl_price_strategy_uses_one_prediction_for_both_tariffs(tmp_path):
         assert mock_iso.predict.call_count == 1
     finally:
         env.close()
+
+
+def test_action_is_energy_per_half_hour_step(tmp_path):
+    env = _env(tmp_path, demand=0.0)
+    try:
+        env.reset(start_date="2025-01-02 00:00")
+        battery = env.pcs.storage_units[0]
+        assert battery.dt_hours == pytest.approx(0.5)
+
+        # The action is energy, so the step length does not scale it.
+        for action, expected in ((10.0, 10.0), (-4.0, 6.0)):
+            _, _, _, _, info = env.step(np.array([action], dtype=np.float32))
+            assert info["energy_sold_or_bought_units"] == pytest.approx(action)
+            assert info["storage_after_units"] == pytest.approx(expected)
+
+        # A power limit of 5 allows only 2.5 units of energy in half an hour.
+        battery.charge_rate_max = 5.0
+        _, _, _, _, info = env.step(np.array([10.0], dtype=np.float32))
+        assert info["energy_sold_or_bought_units"] == pytest.approx(2.5)
+    finally:
+        env.close()

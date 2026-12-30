@@ -98,6 +98,7 @@ class PCSEnv(gym.Env):
         # Basic parameters
         # -------------------------
         self.dt = dt
+        self.dt_hours = dt * 24
         self.episode_length_days = episode_length_days
         self.max_steps = int(episode_length_days / dt)
         
@@ -199,7 +200,8 @@ class PCSEnv(gym.Env):
         battery_config = {
             "min": 0.0,
             "max": 100.0,
-            "init": 0.0
+            "init": 0.0,
+            "dt_hours": self.dt_hours
         }
         battery = Battery(
             dynamics=battery_dynamics,
@@ -801,8 +803,9 @@ class PCSEnv(gym.Env):
         state = State()
         state.set_attribute('time', current_time_relative)
 
-        # Apply action to the Battery via the PCS wrapper
-        actions = {"Battery_0": Action({'value': raw_action})}
+        # Apply action to the Battery via the PCS wrapper.
+        # The action is an energy request; the battery expects power.
+        actions = {"Battery_0": Action({'value': raw_action / self.dt_hours})}
         energy_sold_or_bought = self.pcs.update(state, actions)
 
         # Record state after update

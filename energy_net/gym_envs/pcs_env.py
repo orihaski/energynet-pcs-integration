@@ -802,6 +802,7 @@ class PCSEnv(gym.Env):
         buy_tariff, sell_tariff = self._get_current_prices()
         battery_entity = self.pcs.storage_units[0]
         wear_cost_before = battery_entity.wear_cost
+        terminal_energy_before = self.pcs.get_total_terminal_energy()
 
         # 2. Update the Physical Simulation
         # PCS time is measured in days from the start of the consumption dataset.
@@ -829,8 +830,12 @@ class PCSEnv(gym.Env):
 
         # 3. Physical energy balance: q is the realized explicit action.
         # Automatic battery service supplies some demand; grid covers the rest.
+        # Energy is measured at the battery's terminals, after its losses.
+        step_terminal_energy = (
+            self.pcs.get_total_terminal_energy() - terminal_energy_before
+        )
         battery_energy_used_for_consumption = max(
-            storage_before + energy_sold_or_bought - storage_after, 0.0
+            energy_sold_or_bought - step_terminal_energy, 0.0
         )
         uncovered_consumption_units = max(
             consumption_units - float(self.pcs.get_production())
@@ -957,7 +962,7 @@ class PCSEnv(gym.Env):
             # Physical and financial decomposition
             # --------------------------------------------------
             "storage_after_command_units":
-                float(storage_before + energy_sold_or_bought),
+                float(self.pcs.storage_after_action),
             "available_charge_units": available_charge_units,
             "grid_import_units": grid_import_units,
             "grid_export_units": grid_export_units,

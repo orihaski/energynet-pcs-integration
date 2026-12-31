@@ -153,6 +153,8 @@ class TestBattery(unittest.TestCase):
         self.mock_dynamics.get_value.side_effect = lambda **kwargs: kwargs['current_energy'] + 5
         self.mock_dynamics.get_state_of_health.return_value = 1.0
         self.mock_dynamics.get_wear.return_value = 0.0
+        self.mock_dynamics.charge_efficiency = 1.0
+        self.mock_dynamics.discharge_efficiency = 1.0
 
         # Configuration
         self.config = {
@@ -258,8 +260,9 @@ class TestBatteryTimeStep(unittest.TestCase):
         self.assertAlmostEqual(battery.get_available_discharge_capacity(), 10)
 
         unlimited = self._make_battery()
-        self.assertAlmostEqual(unlimited.get_available_charge_capacity(), 50)
-        self.assertAlmostEqual(unlimited.get_available_discharge_capacity(), 50)
+        # Measured at the terminals: filling 50 draws more, emptying 50 delivers less
+        self.assertAlmostEqual(unlimited.get_available_charge_capacity(), 50 / 0.9)
+        self.assertAlmostEqual(unlimited.get_available_discharge_capacity(), 50 * 0.8)
 
     def test_pcs_distributes_energy_not_power(self):
         # (production, consumption, expected storage) in energy per step
@@ -568,6 +571,51 @@ class TestWearCost(unittest.TestCase):
     def test_negative_replacement_cost_raises(self):
         with self.assertRaises(AssertionError):
             DeterministicBattery({'cycle_life': 500, 'replacement_cost': -1})
+
+
+class TestTerminalEnergy(unittest.TestCase):
+    """Energy as seen by the house and the grid, including losses."""
+
+    def _make_battery(self, **overrides):
+        dynamics = DeterministicBattery({
+            'charge_efficiency': 0.9, 'discharge_efficiency': 0.8
+        })
+        return Battery(dynamics=dynamics, config={'min': 0, 'max': 100, 'init': 50, **overrides})
+
+    def test_matches_the_request_within_limits(self):
+        battery = self._make_battery()
+        battery.perform_action(Action({'value': 10}))
+        self.assertAlmostEqual(battery.get_terminal_energy(), 10)
+        battery.perform_action(Action({'value': -8}))
+        self.assertAlmostEqual(battery.get_terminal_energy(), 10 - 8)
+        battery.reset()
+        self.assertEqual(battery.get_terminal_energy(), 0)
+
+    def test_only_actual_energy_is_counted(self):
+        # (initial level, requested power, energy at the terminals)
+        for init, power, expected in ((95.5, 50, 5), (5, -50, -4)):
+            with self.subTest(init=init):
+                battery = self._make_battery(init=init)
+                battery.perform_action(Action({'value': power}))
+                self.assertAlmostEqual(battery.get_terminal_energy(), expected)
+
+    def test_available_capacity_can_be_fully_used(self):
+        battery = self._make_battery()
+        battery.apply_energy(battery.get_available_charge_capacity())
+        self.assertAlmostEqual(battery.energy_level, 100)
+        battery.apply_energy(-battery.get_available_discharge_capacity())
+        self.assertAlmostEqual(battery.energy_level, 0)
+
+    def test_pcs_returns_terminal_energy_of_the_action_only(self):
+        battery = self._make_battery()
+        consumer = MagicMock(spec=ConsumptionUnit)
+        consumer.get_state.return_value = 4
+        pcs = PCSUnit(storage_units=[battery], consumption_units=[consumer])
+        result = pcs.update(State({'time': 0.0}), {'Battery_0': Action({'value': 10})})
+        self.assertAlmostEqual(result, 10)
+        self.assertAlmostEqual(pcs.storage_after_action, 59)
+        self.assertAlmostEqual(pcs.get_total_terminal_energy(), 10 - 4)
+        self.assertAlmostEqual(battery.energy_level, 59 - 4 / 0.8)
 
 
 if __name__ == "__main__":

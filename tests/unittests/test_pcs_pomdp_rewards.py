@@ -239,3 +239,34 @@ def test_wear_is_free_by_default(tmp_path):
 def test_battery_price_without_lifetime_raises(tmp_path):
     with pytest.raises(ValueError, match="replacement_cost"):
         _env(tmp_path, battery_parameters={"replacement_cost": 1000})
+
+
+@pytest.mark.parametrize(
+    "initial, action, traded, served, uncovered, storage_after",
+    [
+        pytest.param(50.0, 10.0, 10.0, 4.0, 0.0, 54.0, id="charge-and-serve"),
+        pytest.param(50.0, -8.0, -8.0, 4.0, 0.0, 35.0, id="sell-and-serve"),
+        pytest.param(2.5, 0.0, 0.0, 2.0, 2.0, 0.0, id="nearly-empty"),
+        pytest.param(95.5, 10.0, 5.0, 4.0, 0.0, 95.0, id="nearly-full"),
+    ],
+)
+def test_bill_counts_energy_after_battery_losses(
+    tmp_path, initial, action, traded, served, uncovered, storage_after
+):
+    env = _env(tmp_path, demand=4.0, battery_parameters={
+        "charge_efficiency": 0.9, "discharge_efficiency": 0.8,
+    })
+    try:
+        env.reset(start_date="2025-01-02 00:00")
+        env.pcs.storage_units[0].reset(initial)
+        _, reward, _, _, info = env.step(np.array([action], dtype=np.float32))
+        exchange = traded + uncovered
+        assert info["energy_sold_or_bought_units"] == pytest.approx(traded)
+        assert info["battery_energy_used_for_consumption_units"] == pytest.approx(served)
+        assert info["uncovered_consumption_units"] == pytest.approx(uncovered)
+        assert info["storage_after_units"] == pytest.approx(storage_after)
+        assert info["storage_after_command_units"] == pytest.approx(storage_after + served / 0.8)
+        assert info["grid_exchange_units"] == pytest.approx(exchange)
+        assert reward == pytest.approx(net_meter_reward(exchange, 0.20, 0.05))
+    finally:
+        env.close()

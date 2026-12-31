@@ -51,6 +51,8 @@ class Battery(ElementaryGridEntity):
         self.energy_change: float = 0.0
         # Total energy moved in and out of the cells since the last reset
         self.energy_throughput: float = 0.0
+        # Net energy through the battery's terminals since the last reset
+        self.terminal_energy: float = 0.0
         # Total wear since the last reset, in full-depth cycles
         self.wear: float = 0.0
         self.current_time: float = 0.0
@@ -136,6 +138,7 @@ class Battery(ElementaryGridEntity):
         self.energy_change = self.energy_level - previous_energy
         # Count the actual change, after rate and capacity limits
         self.energy_throughput += abs(self.energy_change)
+        self.terminal_energy += self._to_terminal_energy(self.energy_change)
         self.wear += self.dynamics.get_wear(previous_energy, self.energy_level, self.energy_max)
 
         # Update internal state
@@ -152,27 +155,40 @@ class Battery(ElementaryGridEntity):
         """
         self.perform_action(Action({'value': energy / self.dt_hours}))
 
+    def _to_terminal_energy(self, energy_change: float) -> float:
+        """
+        Converts a change in stored energy to the energy at the terminals.
+
+        Charging draws more than is stored, and discharging delivers less
+        than is taken out. The sign is kept.
+        """
+        if energy_change > 0:
+            return energy_change / self.charge_efficiency
+        return energy_change * self.discharge_efficiency
+
     def get_available_charge_capacity(self) -> float:
         """
         Calculates how much energy this battery can accept (charge).
 
         Returns:
-            float: Maximum energy that can be charged, considering both
-                   the charge rate limit and remaining effective capacity.
+            float: Maximum energy that can be drawn at the terminals,
+                   considering both the charge rate limit and remaining
+                   effective capacity.
         """
         remaining_capacity = max(self.effective_capacity - self.energy_level, 0.0)
-        return min(self.charge_rate_max * self.dt_hours, remaining_capacity)
+        return min(self.charge_rate_max * self.dt_hours, self._to_terminal_energy(remaining_capacity))
 
     def get_available_discharge_capacity(self) -> float:
         """
         Calculates how much energy this battery can provide (discharge).
 
         Returns:
-            float: Maximum energy that can be discharged, considering both
-                   the discharge rate limit and available energy above min.
+            float: Maximum energy that can be delivered at the terminals,
+                   considering both the discharge rate limit and available
+                   energy above min.
         """
         available_energy = self.energy_level - self.energy_min
-        return min(self.discharge_rate_max * self.dt_hours, available_energy)
+        return min(self.discharge_rate_max * self.dt_hours, -self._to_terminal_energy(-available_energy))
 
     def get_state(self) -> float:
         """
@@ -191,6 +207,20 @@ class Battery(ElementaryGridEntity):
             float: Current energy change in MWh.
         """
         return self.energy_change
+
+    def get_terminal_energy(self) -> float:
+        """
+        Retrieves the net energy exchanged at the battery's terminals.
+
+        This is what the house or the grid sees, so it includes the
+        efficiency losses. The energy of one step is the difference
+        between the values after and before it.
+
+        Returns:
+            float: Net energy since the last reset in MWh.
+                   Positive for charging, negative for discharging.
+        """
+        return self.terminal_energy
 
     def update(self, state: State, action: Optional[Action] = None) -> None:
         """
@@ -235,6 +265,7 @@ class Battery(ElementaryGridEntity):
 
         self.energy_change = 0.0
         self.energy_throughput = 0.0
+        self.terminal_energy = 0.0
         self.wear = 0.0
         self.current_time = 0.0
 

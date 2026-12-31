@@ -46,6 +46,9 @@ class PCSUnit(CompositeGridEntity):
         self.production_units = production_units
         self.consumption_units = consumption_units
 
+        # Total storage right after the last actions, before distribution
+        self.storage_after_action: float = 0.0
+
         # Get custom state attributes
         state_config = state_attributes or {}
 
@@ -108,6 +111,16 @@ class PCSUnit(CompositeGridEntity):
         self._state.set_attribute('total_storage', total_storage)
 
         return total_storage
+
+    def get_total_terminal_energy(self) -> float:
+        """
+        Calculates the net energy exchanged at the terminals of all
+        storage units since their last reset, including efficiency losses.
+
+        Returns:
+            float: Net energy in MWh. Positive for charging, negative for discharging.
+        """
+        return sum((battery.get_terminal_energy() for battery in self.storage_units), 0.0)
 
     def get_total_available_discharge_capacity(self) -> float:
         """
@@ -190,8 +203,8 @@ class PCSUnit(CompositeGridEntity):
     def update(self, state: State, actions: Optional[Dict[str, Action]] = None) -> float:
         """
         Updates all sub-entities and handles surplus/deficit distribution.
-        Now returns the actual energy change due to the applied actions (intentionally not including the changes
-        affected by the production/consumption deficit).
+        Returns the actual energy exchanged at the batteries' terminals due to the applied actions
+        (intentionally not including the changes affected by the production/consumption deficit).
         """
 
         current_time = state.get_attribute('time') or 0.0
@@ -199,10 +212,11 @@ class PCSUnit(CompositeGridEntity):
 
         # --- Step 1: Apply user actions  ---
         storage_before = self.get_total_storage()  # total storage before applying actions
+        terminal_energy_before = self.get_total_terminal_energy()
         super().update(state, actions)  # applies the battery actions
-        storage_after_action = self.get_total_storage()  # total storage after applying actions and the distribution
-        # Compute actual energy change caused by the action
-        action_energy_change = storage_after_action - storage_before
+        self.storage_after_action = self.get_total_storage()  # before the distribution
+        # Compute actual energy exchanged at the terminals by the action
+        action_terminal_energy = self.get_total_terminal_energy() - terminal_energy_before
 
         #--- Step 2: Compute totals ---
         total_production = self.get_production()
@@ -219,8 +233,8 @@ class PCSUnit(CompositeGridEntity):
         self._state.set_attribute('energy_change', absolute_energy_change)
 
 
-        # Return action energy change if needed for reward
-        return action_energy_change
+        # Return the action's terminal energy if needed for reward
+        return action_terminal_energy
 
     def _distribute_surplus(self, surplus: float) -> None:
         """

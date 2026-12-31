@@ -22,6 +22,7 @@ class TestPCSUnitEnergyStorage(unittest.TestCase):
         # Add the new capacity methods
         self.battery.get_available_charge_capacity.return_value = 50.0  # Can charge up to 50 MWh
         self.battery.get_available_discharge_capacity.return_value = 30.0  # Can discharge up to 30 MWh
+        self.battery.get_terminal_energy.return_value = 0.0
 
         # Mock Production Unit
         self.production_unit = MagicMock(spec=ProductionUnit)
@@ -90,6 +91,8 @@ class TestPCSUnit(unittest.TestCase):
         self.battery1.get_available_discharge_capacity.return_value = 35.0  # Can discharge up to 35 MWh
         self.battery2.get_available_charge_capacity.return_value = 60.0  # Can charge up to 60 MWh
         self.battery2.get_available_discharge_capacity.return_value = 25.0  # Can discharge up to 25 MWh
+        self.battery1.get_terminal_energy.return_value = 0.0
+        self.battery2.get_terminal_energy.return_value = 0.0
 
         # Mock Production Units
         self.production_unit1 = MagicMock(spec=ProductionUnit)

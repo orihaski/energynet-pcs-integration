@@ -1,4 +1,4 @@
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 from energy_net.foundation.grid_entity import ElementaryGridEntity
 from energy_net.foundation.dynamics import EnergyDynamics
 from energy_net.foundation.model import State, Action
@@ -21,13 +21,15 @@ class Battery(ElementaryGridEntity):
                 - max: Maximum energy level (default: inf)
                 - charge_rate_max: Maximum charge rate (default: inf)
                 - discharge_rate_max: Maximum discharge rate (default: inf)
+                - inverter_power_max: Maximum net power through the inverter in
+                  either direction, shared by all actions of a step (default: inf)
                 - init: Initial energy level (default: 0.0)
                 - dt_hours: Duration of a simulation step in hours (default: 1.0)
                 Efficiencies are not accepted here; they belong to the dynamics.
 
         Raises:
             ValueError: If config contains an efficiency parameter,
-                or if dt_hours is not positive.
+                or if dt_hours or inverter_power_max is not positive.
         """
         super().__init__(dynamics)
 
@@ -43,6 +45,9 @@ class Battery(ElementaryGridEntity):
         self.energy_max: float = config.get('max', float('inf'))
         self.charge_rate_max: float = config.get('charge_rate_max', float('inf'))
         self.discharge_rate_max: float = config.get('discharge_rate_max', float('inf'))
+        self.inverter_power_max: float = config.get('inverter_power_max', float('inf'))
+        if not self.inverter_power_max > 0:
+            raise ValueError("inverter_power_max must be positive.")
         self.initial_energy: float = config.get('init', 0.0)
         self.dt_hours: float = config.get('dt_hours', 1.0)
         if not self.dt_hours > 0:
@@ -53,6 +58,8 @@ class Battery(ElementaryGridEntity):
         self.energy_throughput: float = 0.0
         # Net energy through the battery's terminals since the last reset
         self.terminal_energy: float = 0.0
+        # terminal_energy at the start of the current step, None between steps
+        self._step_start_energy: Optional[float] = None
         # Total wear since the last reset, in full-depth cycles
         self.wear: float = 0.0
         self.current_time: float = 0.0
@@ -124,6 +131,7 @@ class Battery(ElementaryGridEntity):
             max_energy = self.energy_max
 
         # Delegate the calculation to the dynamics
+        charge_power_max, discharge_power_max = self._get_power_limits()
         previous_energy = self.energy_level
         self.energy_level = self.dynamics.get_value(
             time=self.current_time,
@@ -131,8 +139,8 @@ class Battery(ElementaryGridEntity):
             current_energy=self.energy_level,
             min_energy=self.energy_min,
             max_energy=max_energy,
-            charge_rate_max=self.charge_rate_max,
-            discharge_rate_max=self.discharge_rate_max,
+            charge_rate_max=charge_power_max,
+            discharge_rate_max=discharge_power_max,
             dt_hours=self.dt_hours
         )
         self.energy_change = self.energy_level - previous_energy
@@ -155,6 +163,36 @@ class Battery(ElementaryGridEntity):
         """
         self.perform_action(Action({'value': energy / self.dt_hours}))
 
+    def begin_step(self) -> None:
+        """
+        Starts a step whose actions share the inverter's power limit.
+
+        Without it, every action has the full limit to itself.
+        """
+        self._step_start_energy = self.terminal_energy
+
+    def end_step(self) -> None:
+        """Ends the step, so that the full inverter limit is available again."""
+        self._step_start_energy = None
+
+    def _get_power_limits(self) -> Tuple[float, float]:
+        """
+        Calculates the power still available for charging and discharging.
+
+        The inverter limits the net power of the whole step, so charging
+        makes room for discharging in the same step, and the other way around.
+
+        Returns:
+            Tuple[float, float]: Maximum charge power and maximum discharge power.
+        """
+        net_power = 0.0
+        if self._step_start_energy is not None:
+            net_power = (self.terminal_energy - self._step_start_energy) / self.dt_hours
+        return (
+            min(self.charge_rate_max, max(self.inverter_power_max - net_power, 0.0)),
+            min(self.discharge_rate_max, max(self.inverter_power_max + net_power, 0.0))
+        )
+
     def _to_terminal_energy(self, energy_change: float) -> float:
         """
         Converts a change in stored energy to the energy at the terminals.
@@ -172,11 +210,12 @@ class Battery(ElementaryGridEntity):
 
         Returns:
             float: Maximum energy that can be drawn at the terminals,
-                   considering both the charge rate limit and remaining
-                   effective capacity.
+                   considering the charge rate limit, the inverter limit
+                   and remaining effective capacity.
         """
+        charge_power_max, _ = self._get_power_limits()
         remaining_capacity = max(self.effective_capacity - self.energy_level, 0.0)
-        return min(self.charge_rate_max * self.dt_hours, self._to_terminal_energy(remaining_capacity))
+        return min(charge_power_max * self.dt_hours, self._to_terminal_energy(remaining_capacity))
 
     def get_available_discharge_capacity(self) -> float:
         """
@@ -184,11 +223,12 @@ class Battery(ElementaryGridEntity):
 
         Returns:
             float: Maximum energy that can be delivered at the terminals,
-                   considering both the discharge rate limit and available
-                   energy above min.
+                   considering the discharge rate limit, the inverter limit
+                   and available energy above min.
         """
+        _, discharge_power_max = self._get_power_limits()
         available_energy = self.energy_level - self.energy_min
-        return min(self.discharge_rate_max * self.dt_hours, -self._to_terminal_energy(-available_energy))
+        return min(discharge_power_max * self.dt_hours, -self._to_terminal_energy(-available_energy))
 
     def get_state(self) -> float:
         """
@@ -266,6 +306,7 @@ class Battery(ElementaryGridEntity):
         self.energy_change = 0.0
         self.energy_throughput = 0.0
         self.terminal_energy = 0.0
+        self._step_start_energy = None
         self.wear = 0.0
         self.current_time = 0.0
 

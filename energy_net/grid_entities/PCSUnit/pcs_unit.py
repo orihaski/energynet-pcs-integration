@@ -213,6 +213,9 @@ class PCSUnit(CompositeGridEntity):
         # --- Step 1: Apply user actions  ---
         storage_before = self.get_total_storage()  # total storage before applying actions
         terminal_energy_before = self.get_total_terminal_energy()
+        # The action and the distribution below share each inverter's power limit
+        for battery in self.storage_units:
+            battery.begin_step()
         super().update(state, actions)  # applies the battery actions
         self.storage_after_action = self.get_total_storage()  # before the distribution
         # Compute actual energy exchanged at the terminals by the action
@@ -229,6 +232,8 @@ class PCSUnit(CompositeGridEntity):
                 self._distribute_surplus(energy_diff)
             else:
                 self._distribute_deficit(abs(energy_diff))
+        for battery in self.storage_units:
+            battery.end_step()
         absolute_energy_change = self.get_total_storage() - storage_before  # total change after distribution
         self._state.set_attribute('energy_change', absolute_energy_change)
 

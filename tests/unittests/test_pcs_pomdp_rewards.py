@@ -28,7 +28,7 @@ def test_optional_penalty_preserves_bill():
     assert net_meter_reward_with_shortage_penalty(5.0, 0.10, 0.05, 0.0, 7.0) == baseline
 
 
-def _env(tmp_path, penalized=False, demand=5.0, battery_parameters=None):
+def _env(tmp_path, penalized=False, demand=5.0, battery_parameters=None, **kwargs):
     timestamps = pd.date_range("2025-01-01", periods=3 * 48, freq="30min")
     actual = tmp_path / "consumption.csv"
     predictions = tmp_path / "predictions.csv"
@@ -54,7 +54,7 @@ def _env(tmp_path, penalized=False, demand=5.0, battery_parameters=None):
         test_data_file=str(actual), predictions_file=str(predictions),
         price_strategy=price_strategy, include_shortage_penalty=penalized,
         shortage_penalty=7.0, verbosity=0,
-        battery_parameters=battery_parameters,
+        battery_parameters=battery_parameters, **kwargs,
     )
 
 
@@ -268,5 +268,23 @@ def test_bill_counts_energy_after_battery_losses(
         assert info["storage_after_command_units"] == pytest.approx(storage_after + served / 0.8)
         assert info["grid_exchange_units"] == pytest.approx(exchange)
         assert reward == pytest.approx(net_meter_reward(exchange, 0.20, 0.05))
+    finally:
+        env.close()
+
+
+def test_inverter_limit_is_shared_by_action_and_demand(tmp_path):
+    env = _env(tmp_path, demand=1.5, inverter_power_max=5.0)
+    try:
+        env.reset(start_date="2025-01-02 00:00")
+        env.pcs.storage_units[0].reset(50.0)
+        observation, _, _, _, info = env.step(np.array([-2.0], dtype=np.float32))
+        # 5 kW for half an hour is 2.5: the action takes 2, the demand gets 0.5.
+        assert info["energy_sold_or_bought_units"] == pytest.approx(-2.0)
+        assert info["battery_energy_used_for_consumption_units"] == pytest.approx(0.5)
+        assert info["uncovered_consumption_units"] == pytest.approx(1.0)
+        assert info["grid_exchange_units"] == pytest.approx(-1.0)
+        # The next decision sees the full limit again.
+        assert info["available_discharge_units"] == pytest.approx(2.5)
+        assert observation[4 + 2 * env.prediction_horizon + 1] == pytest.approx(0.25)
     finally:
         env.close()

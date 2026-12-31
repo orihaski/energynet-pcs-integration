@@ -65,7 +65,8 @@ class PCSEnv(gym.Env):
                  render_mode: str | None = None,
                  verbosity: int = 2,
                  include_shortage_penalty: bool = False,
-                 battery_parameters: dict | None = None):
+                 battery_parameters: dict | None = None,
+                 inverter_power_max: float = float('inf')):
         """
         Initialize the PCS environment
 
@@ -87,6 +88,9 @@ class PCSEnv(gym.Env):
             battery_parameters: Model parameters of DeterministicBattery,
                 such as cycle_life, dod_exponent and replacement_cost.
                 By default the battery is ideal and its wear is free.
+            inverter_power_max: Maximum net battery power in energy units
+                per hour, shared by the agent's action and the automatic
+                distribution. The action is served first. Unlimited by default.
         """
         super().__init__()
 
@@ -206,7 +210,8 @@ class PCSEnv(gym.Env):
             "min": 0.0,
             "max": 100.0,
             "init": 0.0,
-            "dt_hours": self.dt_hours
+            "dt_hours": self.dt_hours,
+            "inverter_power_max": inverter_power_max
         }
         battery = Battery(
             dynamics=battery_dynamics,

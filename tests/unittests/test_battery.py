@@ -618,5 +618,58 @@ class TestTerminalEnergy(unittest.TestCase):
         self.assertAlmostEqual(battery.energy_level, 59 - 4 / 0.8)
 
 
+class TestInverterPowerLimit(unittest.TestCase):
+    """One inverter limit for the net power of a whole step."""
+
+    def _make_battery(self, **overrides):
+        config = {'min': 0, 'max': 100, 'init': 50, 'dt_hours': 0.5,
+                  'inverter_power_max': 5, **overrides}
+        return Battery(dynamics=DeterministicBattery({}), config=config)
+
+    def _step(self, battery, power, consumption):
+        consumer = MagicMock(spec=ConsumptionUnit)
+        consumer.get_state.return_value = consumption
+        pcs = PCSUnit(storage_units=[battery], consumption_units=[consumer])
+        return pcs.update(State({'time': 0.0}), {'Battery_0': Action({'value': power})})
+
+    def test_limits_both_directions(self):
+        for power, expected in ((30, 52.5), (-30, 47.5)):
+            with self.subTest(power=power):
+                battery = self._make_battery()
+                battery.perform_action(Action({'value': power}))
+                self.assertAlmostEqual(battery.energy_level, expected)
+
+    def test_lower_battery_rate_still_applies(self):
+        battery = self._make_battery(charge_rate_max=2)
+        battery.perform_action(Action({'value': 30}))
+        self.assertAlmostEqual(battery.energy_level, 51)
+        self.assertAlmostEqual(battery.get_available_charge_capacity(), 1)
+
+    def test_step_is_shared_and_action_comes_first(self):
+        # Sell 2, then only 0.5 of the 1.5 consumption fits in 5 kW * 0.5 h
+        battery = self._make_battery()
+        self.assertAlmostEqual(self._step(battery, power=-4, consumption=1.5), -2)
+        self.assertAlmostEqual(battery.energy_level, 47.5)
+
+    def test_charging_and_consumption_offset(self):
+        # Net power is limited: charge 2.5, then serve 4
+        battery = self._make_battery()
+        self.assertAlmostEqual(self._step(battery, power=5, consumption=4), 2.5)
+        self.assertAlmostEqual(battery.energy_level, 48.5)
+
+    def test_full_limit_returns_after_the_step(self):
+        battery = self._make_battery()
+        for expected in (47.5, 45):
+            self._step(battery, power=-10, consumption=3)
+            self.assertAlmostEqual(battery.energy_level, expected)
+            self.assertAlmostEqual(battery.get_available_discharge_capacity(), 2.5)
+
+    def test_non_positive_limit_raises(self):
+        for limit in (0, -5):
+            with self.subTest(limit=limit):
+                with self.assertRaisesRegex(ValueError, 'inverter_power_max'):
+                    self._make_battery(inverter_power_max=limit)
+
+
 if __name__ == "__main__":
     unittest.main()

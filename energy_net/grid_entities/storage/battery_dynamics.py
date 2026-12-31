@@ -33,6 +33,10 @@ class DeterministicBattery(EnergyDynamics):
                   A cycle from full down to depth d wears like d ** dod_exponent full cycles; 1 ignores depth.
                 - replacement_cost (float): Price of a new battery, in the currency of the tariffs (default: 0.0, wear is free).
                   Requires cycle_life or lifetime_constant.
+                - taper_start_soc (float): State of charge above which the maximum charge power falls linearly
+                  (default: 1.0, no taper, range: 0 <= x <= 1). About 0.8 for lithium batteries (CC-CV charging).
+                - taper_end_power (float): Fraction of the maximum charge power left at a full battery
+                  (default: 0.1, range: 0 < x <= 1). Used only with taper_start_soc.
 
         Raises:
             AssertionError: If any parameter value is invalid.
@@ -54,6 +58,8 @@ class DeterministicBattery(EnergyDynamics):
             lifetime_constant = model_parameters.get('lifetime_constant', float('inf'))
         dod_exponent = model_parameters.get('dod_exponent', 1.0)
         replacement_cost = model_parameters.get('replacement_cost', 0.0)
+        taper_start_soc = model_parameters.get('taper_start_soc', 1.0)
+        taper_end_power = model_parameters.get('taper_end_power', 0.1)
 
         # Validate parameter values
         assert 0 < charge_efficiency <= 1, "charge_efficiency must be in the range (0, 1]."
@@ -63,12 +69,16 @@ class DeterministicBattery(EnergyDynamics):
         assert replacement_cost >= 0, "replacement_cost must be non-negative."
         if replacement_cost > 0 and math.isinf(lifetime_constant):
             raise ValueError("replacement_cost requires cycle_life or lifetime_constant.")
+        assert 0 <= taper_start_soc <= 1, "taper_start_soc must be in the range [0, 1]."
+        assert 0 < taper_end_power <= 1, "taper_end_power must be in the range (0, 1]."
 
         self.charge_efficiency = charge_efficiency
         self.discharge_efficiency = discharge_efficiency
         self.lifetime_constant = lifetime_constant
         self.dod_exponent = dod_exponent
         self.replacement_cost = replacement_cost
+        self.taper_start_soc = taper_start_soc
+        self.taper_end_power = taper_end_power
 
         # Store initial parameters for reset
         self.initial_parameters = {
@@ -76,7 +86,9 @@ class DeterministicBattery(EnergyDynamics):
             'discharge_efficiency': discharge_efficiency,
             'lifetime_constant': lifetime_constant,
             'dod_exponent': dod_exponent,
-            'replacement_cost': replacement_cost
+            'replacement_cost': replacement_cost,
+            'taper_start_soc': taper_start_soc,
+            'taper_end_power': taper_end_power
         }
 
     def get_value(self, **kwargs) -> float:
@@ -150,6 +162,49 @@ class DeterministicBattery(EnergyDynamics):
         # If decay affects energy_capacity, implement it here or adjust as per project design
 
         return new_energy
+
+    def get_charge_ceiling(self, energy: float, capacity: float, power_max: float, dt_hours: float) -> float:
+        """
+        Calculates the highest energy level that charging can reach in one step.
+
+        Up to taper_start_soc the battery charges at full power. Above it the
+        power falls linearly with the energy level, so the level approaches
+        the full capacity exponentially, as in the constant-voltage phase of
+        CC-CV charging. The step is solved exactly, so the result does not
+        depend on how it is split into shorter steps.
+
+        Args:
+            energy (float): Energy level at the start of the step (MWh).
+            capacity (float): Energy level of a full battery (MWh).
+            power_max (float): Maximum charge power before the taper (MW).
+            dt_hours (float): Duration of the step in hours.
+
+        Returns:
+            float: Highest reachable energy level in MWh. The full capacity without a taper.
+
+        Raises:
+            ValueError: If there is a taper but power_max is infinite.
+        """
+        if self.taper_start_soc == 1 or self.taper_end_power == 1:
+            return capacity
+        if math.isinf(power_max):
+            raise ValueError("taper_start_soc requires a finite charge_rate_max or inverter_power_max.")
+        if power_max == 0 or energy >= capacity:
+            return capacity
+
+        # Full power, up to the start of the taper
+        full_rate = power_max * self.charge_efficiency
+        taper_energy = self.taper_start_soc * capacity
+        if energy + full_rate * dt_hours <= taper_energy:
+            return energy + full_rate * dt_hours
+        if energy < taper_energy:
+            dt_hours -= (taper_energy - energy) / full_rate
+            energy = taper_energy
+
+        # Taper: the charge rate falls by `slope` per unit of stored energy
+        slope = full_rate * (1 - self.taper_end_power) / (capacity - taper_energy)
+        rate = full_rate - slope * (energy - taper_energy)
+        return min(energy + rate / slope * (1 - math.exp(-slope * dt_hours)), capacity)
 
     def get_wear(self, previous_energy: float, new_energy: float, capacity: float) -> float:
         """
@@ -246,3 +301,5 @@ class DeterministicBattery(EnergyDynamics):
         self.lifetime_constant = self.initial_parameters['lifetime_constant']
         self.dod_exponent = self.initial_parameters['dod_exponent']
         self.replacement_cost = self.initial_parameters['replacement_cost']
+        self.taper_start_soc = self.initial_parameters['taper_start_soc']
+        self.taper_end_power = self.initial_parameters['taper_end_power']

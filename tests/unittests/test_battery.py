@@ -20,6 +20,9 @@ class TestDeterministicBattery(unittest.TestCase):
         self.mock_dynamics.get_value.side_effect = lambda **kwargs: kwargs['current_energy'] + 5
         self.mock_dynamics.get_state_of_health.return_value = 1.0
         self.mock_dynamics.get_wear.return_value = 0.0
+        self.mock_dynamics.get_charge_ceiling.side_effect = (
+            lambda energy, capacity, power_max, dt_hours: capacity
+        )
 
         # ---------------------------
         # Configuration for Battery
@@ -153,6 +156,9 @@ class TestBattery(unittest.TestCase):
         self.mock_dynamics.get_value.side_effect = lambda **kwargs: kwargs['current_energy'] + 5
         self.mock_dynamics.get_state_of_health.return_value = 1.0
         self.mock_dynamics.get_wear.return_value = 0.0
+        self.mock_dynamics.get_charge_ceiling.side_effect = (
+            lambda energy, capacity, power_max, dt_hours: capacity
+        )
         self.mock_dynamics.charge_efficiency = 1.0
         self.mock_dynamics.discharge_efficiency = 1.0
 
@@ -669,6 +675,101 @@ class TestInverterPowerLimit(unittest.TestCase):
             with self.subTest(limit=limit):
                 with self.assertRaisesRegex(ValueError, 'inverter_power_max'):
                     self._make_battery(inverter_power_max=limit)
+
+
+class TestChargeTaper(unittest.TestCase):
+    """Charge power that falls above a given state of charge."""
+
+    def _make_battery(self, dynamics=None, **overrides):
+        dynamics = {'taper_start_soc': 0.8, 'taper_end_power': 0.1, **(dynamics or {})}
+        config = {'min': 0, 'max': 100, 'init': 0, 'dt_hours': 0.5,
+                  'inverter_power_max': 40, **overrides}
+        return Battery(dynamics=DeterministicBattery(dynamics), config=config)
+
+    def _charge(self, battery, power=1000):
+        battery.perform_action(Action({'value': power}))
+        return battery.energy_level
+
+    def _simulate(self, energy, efficiency=1.0, steps=20000):
+        # Small explicit steps, as an independent check of the exact solution
+        for _ in range(steps):
+            power = 40 * (1 - 0.9 * max(energy - 80, 0) / 20)
+            energy += power * efficiency * 0.5 / steps
+        return energy
+
+    def test_no_effect_below_the_taper(self):
+        self.assertAlmostEqual(self._charge(self._make_battery(init=60)), 80)
+
+    def test_matches_a_fine_simulation(self):
+        for init in (70, 80, 95):
+            for efficiency in (1.0, 0.9):
+                with self.subTest(init=init, efficiency=efficiency):
+                    battery = self._make_battery({'charge_efficiency': efficiency}, init=init)
+                    self.assertAlmostEqual(
+                        self._charge(battery), self._simulate(init, efficiency), places=2
+                    )
+
+    def test_home_battery_example(self):
+        # 13.5 kWh and 5 kW from 79%: about 92%, instead of 97.5% without a taper
+        config = {'max': 13.5, 'init': 0.79 * 13.5, 'inverter_power_max': 5}
+        self.assertAlmostEqual(self._charge(self._make_battery(**config)) / 13.5, 0.921, places=3)
+        no_taper = self._make_battery({'taper_start_soc': 1.0}, **config)
+        self.assertAlmostEqual(self._charge(no_taper) / 13.5, 0.975, places=3)
+
+    def test_result_does_not_depend_on_step_length(self):
+        long_step = self._make_battery(init=75)
+        short_steps = self._make_battery(init=75, dt_hours=0.05)
+        for _ in range(10):
+            self._charge(short_steps)
+        self.assertAlmostEqual(self._charge(long_step), short_steps.energy_level)
+
+    def test_available_capacity_can_be_charged_and_battery_fills(self):
+        battery = self._make_battery(init=75)
+        previous = battery.energy_level
+        for _ in range(20):
+            available = battery.get_available_charge_capacity()
+            battery.apply_energy(available)
+            self.assertAlmostEqual(battery.energy_level - previous, available)
+            previous = battery.energy_level
+        self.assertAlmostEqual(battery.energy_level, 100)
+        self.assertLessEqual(battery.energy_level, 100)
+
+    def test_slow_charge_and_discharge_are_not_reduced(self):
+        battery = self._make_battery(init=85)
+        self.assertAlmostEqual(self._charge(battery, power=4), 87)
+        self.assertAlmostEqual(self._charge(battery, power=-40), 67)
+
+    def test_two_charges_in_a_step_share_the_taper(self):
+        once = self._make_battery(init=80)
+        self._charge(once)
+        battery = self._make_battery(init=80)
+        producer = MagicMock(spec=ProductionUnit)
+        producer.get_state.return_value = 50
+        pcs = PCSUnit(storage_units=[battery], production_units=[producer])
+        pcs.update(State({'time': 0.0}), {'Battery_0': Action({'value': 10})})
+        self.assertAlmostEqual(battery.energy_level, once.energy_level)
+
+    def test_state_of_charge_follows_the_worn_capacity(self):
+        # At 80% health a full battery holds 80, so the taper starts at 64
+        battery = self._make_battery({'cycle_life': 500})
+        battery.wear = 500
+        battery.energy_level = 64
+        fresh = self._make_battery(max=80, init=64)
+        self.assertAlmostEqual(self._charge(battery), self._charge(fresh))
+
+    def test_infinite_capacity_never_tapers(self):
+        battery = self._make_battery(max=float('inf'), init=50)
+        self.assertAlmostEqual(self._charge(battery), 70)
+
+    def test_invalid_parameters_raise(self):
+        for dynamics in ({'taper_start_soc': 1.1}, {'taper_start_soc': -0.1}, {'taper_end_power': 0}):
+            with self.subTest(dynamics=dynamics):
+                with self.assertRaises(AssertionError):
+                    self._make_battery(dynamics)
+
+    def test_taper_without_power_limit_raises(self):
+        with self.assertRaisesRegex(ValueError, 'taper_start_soc'):
+            self._make_battery(inverter_power_max=float('inf'))
 
 
 if __name__ == "__main__":

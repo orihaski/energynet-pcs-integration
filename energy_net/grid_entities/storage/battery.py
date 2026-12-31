@@ -29,7 +29,8 @@ class Battery(ElementaryGridEntity):
 
         Raises:
             ValueError: If config contains an efficiency parameter,
-                or if dt_hours or inverter_power_max is not positive.
+                or if dt_hours or inverter_power_max is not positive,
+                or if the dynamics taper the charge power but no power limit is set.
         """
         super().__init__(dynamics)
 
@@ -60,10 +61,15 @@ class Battery(ElementaryGridEntity):
         self.terminal_energy: float = 0.0
         # terminal_energy at the start of the current step, None between steps
         self._step_start_energy: Optional[float] = None
+        # Energy level at the start of the current step
+        self._step_start_level: float = self.energy_level
         # Total wear since the last reset, in full-depth cycles
         self.wear: float = 0.0
         self.current_time: float = 0.0
 
+
+        # Fails here, and not in the first step, if the taper has no power to reduce
+        self._get_charge_ceiling()
 
         state_config = config.get('state_attributes', {})
         # Initialize internal state using State class
@@ -129,6 +135,8 @@ class Battery(ElementaryGridEntity):
             # Worn down to the minimum level: nothing left to charge or discharge
             action_value = 0.0
             max_energy = self.energy_max
+        if action_value > 0:
+            max_energy = min(max_energy, self._get_charge_ceiling())
 
         # Delegate the calculation to the dynamics
         charge_power_max, discharge_power_max = self._get_power_limits()
@@ -170,6 +178,7 @@ class Battery(ElementaryGridEntity):
         Without it, every action has the full limit to itself.
         """
         self._step_start_energy = self.terminal_energy
+        self._step_start_level = self.energy_level
 
     def end_step(self) -> None:
         """Ends the step, so that the full inverter limit is available again."""
@@ -193,6 +202,22 @@ class Battery(ElementaryGridEntity):
             min(self.discharge_rate_max, max(self.inverter_power_max + net_power, 0.0))
         )
 
+    def _get_charge_ceiling(self) -> float:
+        """
+        Calculates the highest energy level that this step can charge to.
+
+        It is measured from the start of the step, so several charges in one
+        step share the same taper. Never below the current energy level.
+        """
+        in_step = self._step_start_energy is not None
+        ceiling = self.dynamics.get_charge_ceiling(
+            self._step_start_level if in_step else self.energy_level,
+            self.effective_capacity,
+            min(self.charge_rate_max, self.inverter_power_max),
+            self.dt_hours
+        )
+        return max(ceiling, self.energy_level)
+
     def _to_terminal_energy(self, energy_change: float) -> float:
         """
         Converts a change in stored energy to the energy at the terminals.
@@ -210,11 +235,12 @@ class Battery(ElementaryGridEntity):
 
         Returns:
             float: Maximum energy that can be drawn at the terminals,
-                   considering the charge rate limit, the inverter limit
-                   and remaining effective capacity.
+                   considering the charge rate limit, the inverter limit,
+                   the charge taper and remaining effective capacity.
         """
         charge_power_max, _ = self._get_power_limits()
-        remaining_capacity = max(self.effective_capacity - self.energy_level, 0.0)
+        highest_level = min(self.effective_capacity, self._get_charge_ceiling())
+        remaining_capacity = max(highest_level - self.energy_level, 0.0)
         return min(charge_power_max * self.dt_hours, self._to_terminal_energy(remaining_capacity))
 
     def get_available_discharge_capacity(self) -> float:

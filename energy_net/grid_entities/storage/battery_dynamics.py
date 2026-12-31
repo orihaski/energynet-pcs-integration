@@ -7,6 +7,9 @@ from energy_net.common import defs
 # State of health at which manufacturers rate a battery's cycle life
 RATED_END_OF_LIFE_SOH = 0.8
 
+# Below this load the inverter is off: charge and discharge offset up to rounding errors
+NEGLIGIBLE_LOAD = 1e-9
+
 
 class DeterministicBattery(EnergyDynamics):
     """
@@ -37,6 +40,11 @@ class DeterministicBattery(EnergyDynamics):
                   (default: 1.0, no taper, range: 0 <= x <= 1). About 0.8 for lithium batteries (CC-CV charging).
                 - taper_end_power (float): Fraction of the maximum charge power left at a full battery
                   (default: 0.1, range: 0 < x <= 1). Used only with taper_start_soc.
+                - inverter_idle_loss (float): Power that the inverter loses whenever it works, as a fraction of
+                  its maximum power (default: 0.0, range: 0 <= x < 0.5).
+                - inverter_load_loss (float): Additional loss at full load, as a fraction of the maximum power
+                  (default: 0.0, range: 0 <= x < 0.5). Grows with the square of the load.
+                  Both come on top of the constant efficiencies, which then describe the cells.
 
         Raises:
             AssertionError: If any parameter value is invalid.
@@ -60,6 +68,8 @@ class DeterministicBattery(EnergyDynamics):
         replacement_cost = model_parameters.get('replacement_cost', 0.0)
         taper_start_soc = model_parameters.get('taper_start_soc', 1.0)
         taper_end_power = model_parameters.get('taper_end_power', 0.1)
+        inverter_idle_loss = model_parameters.get('inverter_idle_loss', 0.0)
+        inverter_load_loss = model_parameters.get('inverter_load_loss', 0.0)
 
         # Validate parameter values
         assert 0 < charge_efficiency <= 1, "charge_efficiency must be in the range (0, 1]."
@@ -71,6 +81,8 @@ class DeterministicBattery(EnergyDynamics):
             raise ValueError("replacement_cost requires cycle_life or lifetime_constant.")
         assert 0 <= taper_start_soc <= 1, "taper_start_soc must be in the range [0, 1]."
         assert 0 < taper_end_power <= 1, "taper_end_power must be in the range (0, 1]."
+        assert 0 <= inverter_idle_loss < 0.5, "inverter_idle_loss must be in the range [0, 0.5)."
+        assert 0 <= inverter_load_loss < 0.5, "inverter_load_loss must be in the range [0, 0.5)."
 
         self.charge_efficiency = charge_efficiency
         self.discharge_efficiency = discharge_efficiency
@@ -79,6 +91,8 @@ class DeterministicBattery(EnergyDynamics):
         self.replacement_cost = replacement_cost
         self.taper_start_soc = taper_start_soc
         self.taper_end_power = taper_end_power
+        self.inverter_idle_loss = inverter_idle_loss
+        self.inverter_load_loss = inverter_load_loss
 
         # Store initial parameters for reset
         self.initial_parameters = {
@@ -88,7 +102,9 @@ class DeterministicBattery(EnergyDynamics):
             'dod_exponent': dod_exponent,
             'replacement_cost': replacement_cost,
             'taper_start_soc': taper_start_soc,
-            'taper_end_power': taper_end_power
+            'taper_end_power': taper_end_power,
+            'inverter_idle_loss': inverter_idle_loss,
+            'inverter_load_loss': inverter_load_loss
         }
 
     def get_value(self, **kwargs) -> float:
@@ -163,6 +179,76 @@ class DeterministicBattery(EnergyDynamics):
 
         return new_energy
 
+    def _has_inverter_losses(self, inverter_power_max: float) -> bool:
+        if self.inverter_idle_loss == 0 and self.inverter_load_loss == 0:
+            return False
+        if math.isinf(inverter_power_max):
+            raise ValueError("Inverter losses require a finite inverter_power_max.")
+        return True
+
+    def _net_cell_power(self, power: float, inverter_power_max: float) -> float:
+        """Power on the cells' side of the inverter, for the net power at the terminals."""
+        load = abs(power) / inverter_power_max
+        if load < NEGLIGIBLE_LOAD:
+            return 0.0
+        loss = inverter_power_max * (self.inverter_idle_loss + self.inverter_load_loss * load ** 2)
+        if power > 0:
+            # A charge too weak to cover the losses stores nothing
+            return max(power - loss, 0.0)
+        return power - loss
+
+    def _net_terminal_power(self, cell_power: float, inverter_power_max: float) -> float:
+        """Inverse of _net_cell_power: solves its quadratic equation for the terminal power."""
+        idle_loss = self.inverter_idle_loss * inverter_power_max
+        curvature = self.inverter_load_loss / inverter_power_max
+        if math.isinf(cell_power):
+            return cell_power
+        if cell_power > 0:
+            drawn = cell_power + idle_loss
+            root = 1 - 4 * curvature * drawn
+            # No solution: more than any power can pass, so only the power limit applies
+            return 2 * drawn / (1 + math.sqrt(root)) if root >= 0 else float('inf')
+        # The idle loss is covered first, and only the rest is delivered
+        delivered = max(-cell_power - idle_loss, 0.0)
+        return -2 * delivered / (1 + math.sqrt(1 + 4 * curvature * delivered))
+
+    def to_cell_power(self, power: float, net_power: float, inverter_power_max: float) -> float:
+        """
+        Converts power at the battery's terminals to power on the cells' side of the inverter.
+
+        The loss depends on the inverter's load, which is the net power of
+        the whole step. Energy per step may be used instead of power, if all
+        arguments and the result are energies.
+
+        Args:
+            power (float): Power at the terminals. Positive for charging, negative for discharging.
+            net_power (float): Net power at the terminals that is already used in this step.
+            inverter_power_max (float): Maximum power of the inverter.
+
+        Returns:
+            float: Power on the cells' side. Equal to power without inverter losses.
+
+        Raises:
+            ValueError: If there are inverter losses but inverter_power_max is infinite.
+        """
+        if not self._has_inverter_losses(inverter_power_max):
+            return power
+        return (self._net_cell_power(net_power + power, inverter_power_max)
+                - self._net_cell_power(net_power, inverter_power_max))
+
+    def to_terminal_power(self, cell_power: float, net_power: float, inverter_power_max: float) -> float:
+        """
+        Converts power on the cells' side of the inverter to power at the terminals.
+
+        Inverse of to_cell_power, with the same arguments and units.
+        """
+        if not self._has_inverter_losses(inverter_power_max):
+            return cell_power
+        if cell_power == 0:
+            return 0.0
+        total_cell_power = self._net_cell_power(net_power, inverter_power_max) + cell_power
+        return self._net_terminal_power(total_cell_power, inverter_power_max) - net_power
+
     def get_charge_ceiling(self, energy: float, capacity: float, power_max: float, dt_hours: float) -> float:
         """
         Calculates the highest energy level that charging can reach in one step.
@@ -176,7 +262,7 @@ class DeterministicBattery(EnergyDynamics):
         Args:
             energy (float): Energy level at the start of the step (MWh).
             capacity (float): Energy level of a full battery (MWh).
-            power_max (float): Maximum charge power before the taper (MW).
+            power_max (float): Maximum charge power before the taper, after inverter losses (MW).
             dt_hours (float): Duration of the step in hours.
 
         Returns:
@@ -303,3 +389,5 @@ class DeterministicBattery(EnergyDynamics):
         self.replacement_cost = self.initial_parameters['replacement_cost']
         self.taper_start_soc = self.initial_parameters['taper_start_soc']
         self.taper_end_power = self.initial_parameters['taper_end_power']
+        self.inverter_idle_loss = self.initial_parameters['inverter_idle_loss']
+        self.inverter_load_loss = self.initial_parameters['inverter_load_loss']

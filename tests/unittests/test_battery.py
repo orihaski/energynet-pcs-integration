@@ -2,6 +2,8 @@ import unittest
 from unittest.mock import Mock
 from unittest.mock import MagicMock
 
+import numpy as np
+
 from energy_net.grid_entities.PCSUnit.pcs_unit import PCSUnit
 from energy_net.grid_entities.consumption.consumption_unit import ConsumptionUnit
 from energy_net.grid_entities.production.production_unit import ProductionUnit
@@ -23,6 +25,8 @@ class TestDeterministicBattery(unittest.TestCase):
         self.mock_dynamics.get_charge_ceiling.side_effect = (
             lambda energy, capacity, power_max, dt_hours: capacity
         )
+        self.mock_dynamics.to_cell_power.side_effect = lambda power, *args: power
+        self.mock_dynamics.to_terminal_power.side_effect = lambda power, *args: power
 
         # ---------------------------
         # Configuration for Battery
@@ -159,6 +163,8 @@ class TestBattery(unittest.TestCase):
         self.mock_dynamics.get_charge_ceiling.side_effect = (
             lambda energy, capacity, power_max, dt_hours: capacity
         )
+        self.mock_dynamics.to_cell_power.side_effect = lambda power, *args: power
+        self.mock_dynamics.to_terminal_power.side_effect = lambda power, *args: power
         self.mock_dynamics.charge_efficiency = 1.0
         self.mock_dynamics.discharge_efficiency = 1.0
 
@@ -769,6 +775,135 @@ class TestChargeTaper(unittest.TestCase):
 
     def test_taper_without_power_limit_raises(self):
         with self.assertRaisesRegex(ValueError, 'taper_start_soc'):
+            self._make_battery(inverter_power_max=float('inf'))
+
+
+class TestInverterLosses(unittest.TestCase):
+    """Efficiency that depends on the inverter's load."""
+
+    # At 5 kW: 0.04 kW whenever the inverter works, and 0.1 kW more at full load
+    LOSSES = {'inverter_idle_loss': 0.008, 'inverter_load_loss': 0.02}
+
+    def _make_battery(self, dynamics=None, **overrides):
+        config = {'min': 0, 'max': 13.5, 'init': 6, 'dt_hours': 0.5,
+                  'inverter_power_max': 5, **overrides}
+        return Battery(dynamics=DeterministicBattery({**self.LOSSES, **(dynamics or {})}), config=config)
+
+    def _step(self, battery, power, consumption):
+        consumer = MagicMock(spec=ConsumptionUnit)
+        consumer.get_state.return_value = consumption
+        pcs = PCSUnit(storage_units=[battery], consumption_units=[consumer])
+        pcs.update(State({'time': 0.0}), {'Battery_0': Action({'value': power})})
+        return pcs.get_total_terminal_energy()
+
+    def test_loss_by_load(self):
+        for power, loss in ((0.5, 0.041), (2.5, 0.065), (5, 0.14)):
+            for sign in (1, -1):
+                with self.subTest(power=sign * power):
+                    battery = self._make_battery()
+                    battery.perform_action(Action({'value': sign * power}))
+                    self.assertAlmostEqual(battery.energy_change, (sign * power - loss) * 0.5)
+                    self.assertAlmostEqual(battery.get_terminal_energy(), sign * power * 0.5)
+
+    def test_low_load_is_less_efficient(self):
+        # Charging: 91.8% at a tenth of the power, 97.4% at half of it
+        for power, efficiency in ((0.5, 0.918), (2.5, 0.974)):
+            with self.subTest(power=power):
+                battery = self._make_battery()
+                battery.perform_action(Action({'value': power}))
+                self.assertAlmostEqual(
+                    battery.energy_change / battery.get_terminal_energy(), efficiency, places=3
+                )
+
+    def test_combines_with_cell_efficiency(self):
+        cells = {'charge_efficiency': 0.9, 'discharge_efficiency': 0.8}
+        for power, expected in ((5, (5 - 0.14) * 0.9), (-5, -(5 + 0.14) / 0.8)):
+            with self.subTest(power=power):
+                battery = self._make_battery(cells)
+                battery.perform_action(Action({'value': power}))
+                self.assertAlmostEqual(battery.energy_change, expected * 0.5)
+                self.assertAlmostEqual(battery.get_terminal_energy(), power * 0.5)
+
+    def test_idle_battery_loses_nothing(self):
+        battery = self._make_battery()
+        battery.perform_action(Action({'value': 0}))
+        self.assertEqual(battery.energy_level, 6)
+        self.assertEqual(battery.get_terminal_energy(), 0)
+
+    def test_charge_below_the_idle_loss_does_nothing(self):
+        battery = self._make_battery()
+        battery.perform_action(Action({'value': 0.03}))
+        self.assertEqual(battery.energy_level, 6)
+        self.assertEqual(battery.get_terminal_energy(), 0)
+
+    def test_load_is_the_net_of_the_whole_step(self):
+        # (action power, consumption, net power): same direction, and offsetting
+        for power, consumption, net in ((-2, 1, -4), (4, 1, 2), (2, 1, 0)):
+            with self.subTest(power=power):
+                shared = self._make_battery()
+                self.assertAlmostEqual(self._step(shared, power, consumption), net * 0.5)
+                single = self._make_battery()
+                single.perform_action(Action({'value': net}))
+                self.assertAlmostEqual(shared.energy_level, single.energy_level)
+
+    def test_emptying_mid_step_bills_what_was_delivered(self):
+        battery = self._make_battery(init=1)
+        available = battery.get_available_discharge_capacity()
+        battery.perform_action(Action({'value': -5}))
+        self.assertAlmostEqual(battery.energy_level, 0)
+        self.assertAlmostEqual(battery.get_terminal_energy(), -available)
+        # 1 kWh in half an hour is 2 kW from the cells
+        delivered = available / 0.5
+        self.assertAlmostEqual(delivered + 5 * (0.008 + 0.02 * (delivered / 5) ** 2), 2)
+
+    def test_remainder_below_the_idle_loss_stays(self):
+        battery = self._make_battery(init=0.01)
+        self.assertEqual(battery.get_available_discharge_capacity(), 0)
+        battery.perform_action(Action({'value': -5}))
+        self.assertEqual(battery.energy_level, 0.01)
+        self.assertEqual(battery.get_terminal_energy(), 0)
+
+    def test_available_charge_fills_the_battery(self):
+        for overrides in ({'init': 12.5}, {'init': 12.5, 'dynamics': {'charge_efficiency': 0.9}}):
+            with self.subTest(overrides=overrides):
+                battery = self._make_battery(**overrides)
+                battery.apply_energy(battery.get_available_charge_capacity())
+                self.assertAlmostEqual(battery.energy_level, 13.5)
+
+    def test_works_with_the_charge_taper(self):
+        battery = self._make_battery({'taper_start_soc': 0.8}, init=0.79 * 13.5)
+        available = battery.get_available_charge_capacity()
+        battery.perform_action(Action({'value': 5}))
+        self.assertAlmostEqual(battery.get_terminal_energy(), available)
+        self.assertLess(battery.energy_level / 13.5, 0.9212)
+        self.assertGreater(battery.energy_level / 13.5, 0.91)
+
+    def test_infinite_capacity(self):
+        battery = self._make_battery(max=float('inf'))
+        self.assertAlmostEqual(battery.get_available_charge_capacity(), 2.5)
+
+    def test_random_steps_conserve_energy(self):
+        rng = np.random.default_rng(0)
+        battery = self._make_battery({'taper_start_soc': 0.8, 'charge_efficiency': 0.95})
+        for _ in range(500):
+            before, terminal = battery.energy_level, battery.get_terminal_energy()
+            demand = rng.uniform(0, 3)
+            self._step(battery, rng.uniform(-8, 8), demand)
+            stored = battery.energy_level - before
+            drawn = battery.get_terminal_energy() - terminal
+            self.assertLessEqual(stored, drawn + 1e-9)
+            self.assertLessEqual(abs(drawn), 2.5 + 1e-9)
+            self.assertTrue(0 <= battery.energy_level <= 13.5)
+
+    def test_invalid_parameters_raise(self):
+        for name in self.LOSSES:
+            for value in (-0.1, 0.5):
+                with self.subTest(name=name, value=value):
+                    with self.assertRaises(AssertionError):
+                        DeterministicBattery({name: value})
+
+    def test_losses_without_inverter_limit_raise(self):
+        with self.assertRaisesRegex(ValueError, 'inverter_power_max'):
             self._make_battery(inverter_power_max=float('inf'))
 
 

@@ -199,6 +199,12 @@ class TestSolarCapacityFade(unittest.TestCase):
         d = self.Solar({'install_date': '2000-01-01', 'degradation_per_year': 0.0})
         self.assertEqual(d.health(self.pd.Timestamp('2025-01-01')), 1.0)
 
+    def test_timezone_aware_time_works(self):
+        d = self.Solar({'install_date': '2015-01-01'})
+        naive = self.pd.Timestamp('2025-01-01 12:00')
+        aware = self.pd.Timestamp('2025-01-01 12:00', tz='UTC')
+        self.assertAlmostEqual(d.health(aware), d.health(naive))
+
     def test_bad_fade(self):
         with self.assertRaises(ValueError):
             self.Solar({'degradation_per_year': -0.01})

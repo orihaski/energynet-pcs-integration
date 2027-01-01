@@ -77,6 +77,7 @@ class AlternatingEvaluator:
         config_name="Default",
         use_asymmetric_pricing=False,
         steps_per_day=48,
+        pcs_env_kwargs=None,
     ):
         """
         Evaluator for alternating ISO/PCS experiments.
@@ -122,6 +123,7 @@ class AlternatingEvaluator:
 
         self.actual_csv = actual_csv
         self.predicted_csv = predicted_csv
+        self.pcs_env_kwargs = dict(pcs_env_kwargs or {})
 
         pred_df = pd.read_csv(predicted_csv, parse_dates=['timestamp']).set_index('timestamp').sort_index()
         self.predicted_vals = pred_df['predicted_consumption'].astype(float).to_numpy().flatten()
@@ -149,6 +151,7 @@ class AlternatingEvaluator:
             test_data_file=self.actual_csv,
             predictions_file=self.predicted_csv,
             prediction_horizon=steps_per_day,
+            **self.pcs_env_kwargs
         )
         history = []
 
@@ -478,7 +481,8 @@ def run_experiment(actual_csv,
     print("\n[2/4] Evaluating trained models...")
     evaluator = AlternatingEvaluator(
         iso_mod, pcs_mod, actual_csv, pred_csv,
-        config_name=config_name
+        config_name=config_name,
+        pcs_env_kwargs=pcs_env_kwargs,
     )
 
     results_df = evaluator.run_evaluation(num_days=num_days)

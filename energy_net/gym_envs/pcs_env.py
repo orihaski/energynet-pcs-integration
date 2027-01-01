@@ -67,7 +67,13 @@ class PCSEnv(gym.Env):
                  include_shortage_penalty: bool = False,
                  battery_parameters: dict | None = None,
                  inverter_power_max: float = float('inf'),
-                 production_units=None):
+                 production_units=None,
+                 consumption_capacity: float = 6.0,
+                 noise_std: float = 0.0,
+                 noise_seed=None,
+                 constant_consumption: float = 0.0,
+                 max_strategic_consumption: float = 0.0,
+                 strategic_daily_demand=None):
         """
         Initialize the PCS environment
 
@@ -96,7 +102,19 @@ class PCSEnv(gym.Env):
                 (for example rooftop solar). Default None: no production,
                 as before. Each step they receive the time in days since
                 the start of the data and the real date and time of the
-                half-hour ('datetime', its start).
+                half-hour ('datetime', its start). When production is
+                present, the observation also includes previous production
+                and previous net load.
+            consumption_capacity: House import/consumption cap per step.
+                Default 6.0 matches the bundled household CSVs.
+            noise_std: Gaussian noise added to variable consumption.
+                Default 0 keeps the CSV demand unchanged.
+            noise_seed: Seed for consumption noise. reset(seed=...) also
+                sets this so a seeded episode is reproducible.
+            constant_consumption: Fixed demand added every step.
+            max_strategic_consumption: Cap on optional strategic demand.
+                The default PCS action still controls only the battery.
+            strategic_daily_demand: Optional daily quota for strategic demand.
         """
         super().__init__()
 
@@ -232,19 +250,28 @@ class PCSEnv(gym.Env):
         consumption_dynamics = CSV_DataConsumptionDynamics(
             params={'data_file': test_data_file}
         )
+        self.consumption_capacity = float(consumption_capacity)
         consumption_unit_config = {
             'data_file': test_data_file,
-            'consumption_capacity': 6.0
+            'consumption_capacity': self.consumption_capacity,
+            'noise_std': noise_std,
+            'noise_seed': noise_seed,
+            'constant_consumption': constant_consumption,
+            'max_strategic_consumption': max_strategic_consumption,
+            'strategic_daily_demand': strategic_daily_demand,
         }
         consumption_unit = ConsumptionUnit(
             dynamics=consumption_dynamics,
             config=consumption_unit_config
         )
+        self.consumption_unit = consumption_unit
+        self.production_units = list(production_units or [])
+        self.include_production_obs = len(self.production_units) > 0
 
         self.pcs = PCSUnit(
             storage_units=[battery],
             consumption_units=[consumption_unit],
-            production_units=list(production_units or [])
+            production_units=self.production_units
         )
 
         # ==============================================================
@@ -265,6 +292,9 @@ class PCSEnv(gym.Env):
         # [storage, previous realized load, PCS buy tariff, PCS sell tariff]
         # + [zero-padded predictions + mask] + [battery capacities] + [features]
         obs_dim = 4 + encoded_prediction_dim + 2 + self.num_features
+        if self.include_production_obs:
+            # previous production and previous net load, only when solar is on
+            obs_dim += 2
         # Zero-padded forecasts, validity mask, capacities and seven calendar features
         self.observation_space = spaces.Box(
             low=-np.inf,
@@ -289,6 +319,7 @@ class PCSEnv(gym.Env):
         # Demand realized in the interval preceding the current decision.
         # This is part of the POMDP observation state.
         self.previous_load = None
+        self.previous_production = 0.0
         self._last_observation = None
         self._reset_episode_metrics()
 
@@ -725,6 +756,9 @@ class PCSEnv(gym.Env):
         # All required inputs have passed validation.
         super().reset(seed=seed)
 
+        if seed is not None:
+            self.consumption_unit.set_noise_seed(seed)
+
         self.current_step = 0
         self._reset_episode_metrics()
         self.current_datetime = candidate
@@ -737,9 +771,11 @@ class PCSEnv(gym.Env):
             candidate - pd.Timedelta(days=self.dt)
         )
 
-        self.previous_load = float(
+        raw_previous = float(
             self.test_df.at[previous_time, "Consumption"]
         )
+        self.previous_load = min(raw_previous, self.consumption_capacity)
+        self.previous_production = 0.0
 
         # Commit validated tariff curves.
         self._episode_day_prices = curves
@@ -832,6 +868,8 @@ class PCSEnv(gym.Env):
         # Record state after update
         storage_after = self.pcs.get_total_storage()
         consumption_units = float(self.pcs.get_consumption())
+        production_units = float(self.pcs.get_production())
+        net_load_units = consumption_units - production_units
 
         # Battery capacities after the physical transition.
         available_charge_units = float(
@@ -852,11 +890,12 @@ class PCSEnv(gym.Env):
             energy_sold_or_bought - step_terminal_energy, 0.0
         )
         uncovered_consumption_units = max(
-            consumption_units - float(self.pcs.get_production())
-            - battery_energy_used_for_consumption,
+            net_load_units - battery_energy_used_for_consumption,
             0.0,
         )
-        net_grid_exchange = energy_sold_or_bought + uncovered_consumption_units
+        # Meter balance: local production offsets demand, and any leftover
+        # surplus that the battery cannot store is exported.
+        net_grid_exchange = net_load_units + step_terminal_energy
         shortage = uncovered_consumption_units > SHORTAGE_TOLERANCE
 
         # 4. The money component is always the POMDP net-metered bill.
@@ -902,6 +941,7 @@ class PCSEnv(gym.Env):
         # The demand just realized becomes the previous demand
         # available for the next decision.
         self.previous_load = consumption_units
+        self.previous_production = production_units
         self.current_step += 1
         self.current_datetime += timedelta(days=self.dt)
 
@@ -919,7 +959,6 @@ class PCSEnv(gym.Env):
 
         if terminated:
             self._last_observation = None
-
 
         # Physical post-transition state.
         # This is valid even when the returned observation is zero.
@@ -940,6 +979,9 @@ class PCSEnv(gym.Env):
             "storage_after_units": storage_after,
             "energy_sold_or_bought_units": energy_sold_or_bought,
             "consumption_units": consumption_units,
+            "consumption_clipped_units": float(
+                self.consumption_unit.clipped_consumption
+            ),
             "battery_energy_used_for_consumption_units":
                 battery_energy_used_for_consumption,
             "uncovered_consumption_units": uncovered_consumption_units,
@@ -1008,6 +1050,9 @@ class PCSEnv(gym.Env):
             "terminal_state":
                 post_action_state.copy() if terminated else None,
         }
+        if self.include_production_obs:
+            info["production_units"] = production_units
+            info["net_load_units"] = net_load_units
 
         return obs, reward, terminated, truncated, info
 
@@ -1083,13 +1128,20 @@ class PCSEnv(gym.Env):
         current_features = self._get_current_features()
 
         # Concatenate in documented order: [storage, previous load, tariffs, forecasts, mask, capacities, calendar features].
-        obs = np.concatenate([
+        parts = [
             [current_storage, previous_consumption, buy_tariff, sell_tariff],
             zero_padded,
             mask,
             [available_charge, available_discharge],
-            current_features
-        ])
+            current_features,
+        ]
+        if self.include_production_obs:
+            previous_net_load = self.previous_load - self.previous_production
+            parts.append([
+                self.previous_production / 10.0,
+                previous_net_load / 10.0,
+            ])
+        obs = np.concatenate(parts)
 
         obs = obs.astype(np.float32)
 

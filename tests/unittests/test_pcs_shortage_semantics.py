@@ -127,8 +127,8 @@ def test_shortage_uses_actual_not_requested_battery_action(
 @pytest.mark.parametrize(
     "discharge_limit, expected_storage, expected_shortage",
     [
-        pytest.param(2.0, 6.0, True, id="rate-too-low-despite-ample-storage"),
-        pytest.param(3.0, 5.0, False, id="rate-exactly-covers-demand"),
+        pytest.param(4.0, 6.0, True, id="rate-too-low-despite-ample-storage"),
+        pytest.param(6.0, 5.0, False, id="rate-exactly-covers-demand"),
     ],
 )
 def test_shortage_respects_discharge_rate(

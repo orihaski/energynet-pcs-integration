@@ -46,7 +46,8 @@ class PCSEnv(gym.Env):
 
     The default reward is negative net-metered electricity cost.
     An optional fixed penalty applies when household demand
-    requires grid supply.
+    requires grid supply. The battery's wear cost is subtracted
+    when battery_parameters include a replacement cost.
 
     Episode duration, discounting in the trainer, forecast
     horizon, and action scaling are experimental choices.
@@ -64,6 +65,8 @@ class PCSEnv(gym.Env):
                  render_mode: str | None = None,
                  verbosity: int = 2,
                  include_shortage_penalty: bool = False,
+                 battery_parameters: dict | None = None,
+                 inverter_power_max: float = float('inf'),
                  production_units=None):
         """
         Initialize the PCS environment
@@ -83,6 +86,12 @@ class PCSEnv(gym.Env):
             include_shortage_penalty: Whether to use the penalized
                 reward variant instead of the baseline net-metering
                 reward.
+            battery_parameters: Model parameters of DeterministicBattery,
+                such as cycle_life, dod_exponent and replacement_cost.
+                By default the battery is ideal and its wear is free.
+            inverter_power_max: Maximum net battery power in energy units
+                per hour, shared by the agent's action and the automatic
+                distribution. The action is served first. Unlimited by default.
             production_units: Optional list of ProductionUnit objects
                 (for example rooftop solar). Default None: no production,
                 as before. Each step they receive the time in days since
@@ -104,6 +113,7 @@ class PCSEnv(gym.Env):
         # Basic parameters
         # -------------------------
         self.dt = dt
+        self.dt_hours = dt * 24
         self.episode_length_days = episode_length_days
         self.max_steps = int(episode_length_days / dt)
         
@@ -201,11 +211,13 @@ class PCSEnv(gym.Env):
         # ==============================================================
         # Battery
         # ==============================================================
-        battery_dynamics = DeterministicBattery(model_parameters={})
+        battery_dynamics = DeterministicBattery(model_parameters=dict(battery_parameters or {}))
         battery_config = {
             "min": 0.0,
             "max": 100.0,
-            "init": 0.0
+            "init": 0.0,
+            "dt_hours": self.dt_hours,
+            "inverter_power_max": inverter_power_max
         }
         battery = Battery(
             dynamics=battery_dynamics,
@@ -294,7 +306,7 @@ class PCSEnv(gym.Env):
         self.total_grid_supplied_demand_units = 0.0
 
     def get_money(self):
-        """Returns the accumulated money made from transactions, ignoring shortage penalties."""
+        """Returns the accumulated money made from transactions, ignoring shortage penalties and battery wear."""
         return self.total_money_earned
 
 
@@ -801,6 +813,8 @@ class PCSEnv(gym.Env):
         storage_before = self.pcs.get_total_storage()
         buy_tariff, sell_tariff = self._get_current_prices()
         battery_entity = self.pcs.storage_units[0]
+        wear_cost_before = battery_entity.wear_cost
+        terminal_energy_before = self.pcs.get_total_terminal_energy()
 
         # 2. Update the Physical Simulation
         # PCS time is measured in days from the start of the consumption dataset.
@@ -810,8 +824,9 @@ class PCSEnv(gym.Env):
         # The real date and time of this half-hour, so units can follow the calendar (season, weather).
         state.set_attribute('datetime', pd.Timestamp(interval_start))
 
-        # Apply action to the Battery via the PCS wrapper
-        actions = {"Battery_0": Action({'value': raw_action})}
+        # Apply action to the Battery via the PCS wrapper.
+        # The action is an energy request; the battery expects power.
+        actions = {"Battery_0": Action({'value': raw_action / self.dt_hours})}
         energy_sold_or_bought = self.pcs.update(state, actions)
 
         # Record state after update
@@ -829,8 +844,12 @@ class PCSEnv(gym.Env):
 
         # 3. Physical energy balance: q is the realized explicit action.
         # Automatic battery service supplies some demand; grid covers the rest.
+        # Energy is measured at the battery's terminals, after its losses.
+        step_terminal_energy = (
+            self.pcs.get_total_terminal_energy() - terminal_energy_before
+        )
         battery_energy_used_for_consumption = max(
-            storage_before + energy_sold_or_bought - storage_after, 0.0
+            energy_sold_or_bought - step_terminal_energy, 0.0
         )
         uncovered_consumption_units = max(
             consumption_units - float(self.pcs.get_production())
@@ -851,6 +870,11 @@ class PCSEnv(gym.Env):
         else:
             reward = step_money
         step_penalty = step_money - reward
+
+        # Wear from the agent's action and from automatic distribution.
+        step_wear_cost = battery_entity.wear_cost - wear_cost_before
+        reward -= step_wear_cost
+
         if shortage:
             self.shortage_count += 1
         self.total_shortage_penalty += step_penalty
@@ -952,18 +976,20 @@ class PCSEnv(gym.Env):
             # Physical and financial decomposition
             # --------------------------------------------------
             "storage_after_command_units":
-                float(storage_before + energy_sold_or_bought),
+                float(self.pcs.storage_after_action),
             "available_charge_units": available_charge_units,
             "grid_import_units": grid_import_units,
             "grid_export_units": grid_export_units,
             "grid_supplied_demand_event": shortage,
             "electricity_cost": -step_money,
+            "wear_cost": step_wear_cost,
             "step_reward": reward,
 
             # --------------------------------------------------
             # Cumulative episode statistics
             # --------------------------------------------------
             "total_reward_so_far": self.total_reward,
+            "total_wear_cost_so_far": battery_entity.wear_cost,
             "total_shortage_penalty_so_far":
                 self.total_shortage_penalty,
             "shortage_count_so_far": self.shortage_count,

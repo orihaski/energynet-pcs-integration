@@ -288,3 +288,66 @@ def test_inverter_limit_is_shared_by_action_and_demand(tmp_path):
         assert observation[4 + 2 * env.prediction_horizon + 1] == pytest.approx(0.25)
     finally:
         env.close()
+
+
+def test_full_day_with_all_battery_features(tmp_path):
+    # A 20 kW inverter passes up to 10 units of energy in half an hour.
+    limit, efficiency, demand = 10.0, 0.95, 4.0
+    env = _env(tmp_path, demand=demand, inverter_power_max=20.0, battery_parameters={
+        "charge_efficiency": efficiency, "discharge_efficiency": efficiency,
+        "cycle_life": 500, "replacement_cost": 1000,
+        "taper_start_soc": 0.8, "taper_end_power": 0.1,
+        "inverter_idle_loss": 0.008, "inverter_load_loss": 0.02,
+    })
+
+    def after_inverter(energy):
+        if abs(energy) < 1e-6:
+            return 0.0
+        loss = limit * (0.008 + 0.02 * (energy / limit) ** 2)
+        return max(energy - loss, 0.0) if energy > 0 else energy - loss
+
+    def stored(energy):
+        return energy * efficiency if energy > 0 else energy / efficiency
+
+    # Sell from an empty battery, charge until the taper, then sell until empty.
+    actions = [-10.0] * 2 + [10.0] * 26 + [-10.0] * 20
+    total_reward = 0.0
+    tapered = limited = emptied = 0
+    try:
+        env.reset(start_date="2025-01-02 00:00")
+        for step, action in enumerate(actions):
+            _, reward, terminated, _, info = env.step(np.array([action], dtype=np.float32))
+            before, after = info["storage_before_units"], info["storage_after_units"]
+            traded = info["energy_sold_or_bought_units"]
+            exchange = info["grid_exchange_units"]
+            net = exchange - demand  # through the inverter in the whole step
+
+            # Energy: the agent's action first, then the house.
+            by_action = stored(after_inverter(traded))
+            by_house = stored(after_inverter(net) - after_inverter(traded))
+            assert after == pytest.approx(before + by_action + by_house, abs=1e-6)
+            assert 0.0 <= after <= 100.0
+            assert abs(net) <= limit + 1e-6
+
+            # Taper: no faster than the power allowed at the start of the step.
+            if action > 0 and before > 80.0:
+                allowed = 1 - 0.9 * (before - 80.0) / 20.0
+                assert by_action <= stored(after_inverter(limit)) * allowed + 1e-6
+                tapered += 1
+
+            # Money: a full cycle moves 200 units and costs 1000 / 500 = 2.
+            wear_cost = 2.0 * (abs(by_action) + abs(by_house)) / 200.0
+            assert info["wear_cost"] == pytest.approx(wear_cost, abs=1e-6)
+            assert reward == pytest.approx(
+                net_meter_reward(exchange, 0.20, 0.05) - wear_cost, abs=1e-6)
+
+            total_reward += reward
+            limited += abs(net) > limit - 1e-6
+            emptied += after < 0.1
+            assert terminated == (step == len(actions) - 1)
+
+        assert info["total_reward_so_far"] == pytest.approx(total_reward)
+        # The day really went through every special case.
+        assert tapered and limited and emptied
+    finally:
+        env.close()

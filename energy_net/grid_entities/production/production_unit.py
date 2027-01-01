@@ -104,7 +104,12 @@ class ProductionUnit(ElementaryGridEntity):
     def reset(self) -> None:
         """
         Resets the production unit to its initial production level.
+
+        The dynamics are reset too, so a dynamics with internal state (for
+        example random weather) starts every episode from the same point.
         """
+        if hasattr(self.dynamics, 'reset'):
+            self.dynamics.reset()
         self.current_production = self.initial_production
 
         # Reset internal state

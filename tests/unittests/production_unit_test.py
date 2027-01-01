@@ -113,5 +113,43 @@ class TestProductionUnit(unittest.TestCase):
         self.assertEqual(self.production_unit._state.get_attribute('time'), 0.7)
 
 
+class TestProductionUnitReset(unittest.TestCase):
+    """Bug1: reset() must reset the dynamics as well as the production value."""
+
+    def test_reset_resets_the_dynamics(self):
+        dynamics = MagicMock(spec=EnergyDynamics)
+        dynamics.get_value.return_value = 5.0
+        unit = ProductionUnit(dynamics=dynamics, config={'production_capacity': 10.0})
+        unit.update(State({'time': 0.5}))
+        unit.reset()
+        dynamics.reset.assert_called_once()
+        self.assertEqual(unit.current_production, 0.0)
+        self.assertEqual(unit._state.get_attribute('time'), 0.0)
+
+    def test_same_episode_after_reset(self):
+        """A dynamics with memory gives the same values again after a reset."""
+        class CountingDynamics(EnergyDynamics):
+            def __init__(self):
+                self.calls = 0
+
+            def reset(self):
+                self.calls = 0
+
+            def get_value(self, **kwargs):
+                self.calls += 1
+                return float(self.calls)
+
+        unit = ProductionUnit(dynamics=CountingDynamics(), config={'production_capacity': 10.0})
+        first = []
+        for t in (0.0, 0.5, 1.0):
+            unit.update(State({'time': t}))
+            first.append(unit.current_production)
+        unit.reset()
+        second = []
+        for t in (0.0, 0.5, 1.0):
+            unit.update(State({'time': t}))
+            second.append(unit.current_production)
+        self.assertEqual(first, second)
+
 if __name__ == '__main__':
     unittest.main()

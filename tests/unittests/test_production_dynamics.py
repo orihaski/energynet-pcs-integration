@@ -167,5 +167,41 @@ class TestSolarClouds(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.Solar({'day_persistence': 1.0})
 
+class TestSolarCapacityFade(unittest.TestCase):
+    """Solar3: output fades by a fixed share each year after installation."""
+
+    def setUp(self):
+        import pandas as pd
+        from energy_net.grid_entities.production.production_dynamics import SolarProductionDynamics
+        self.pd = pd
+        self.Solar = SolarProductionDynamics
+
+    def test_new_panels_are_at_full_health(self):
+        d = self.Solar({'install_date': '2025-01-01'})
+        self.assertEqual(d.health(self.pd.Timestamp('2025-01-01')), 1.0)
+        self.assertEqual(d.health(self.pd.Timestamp('2024-06-01')), 1.0)   # before install: no fade
+
+    def test_default_is_half_a_percent_a_year(self):
+        d = self.Solar({'install_date': '2015-01-01'})
+        self.assertAlmostEqual(d.health(self.pd.Timestamp('2025-01-01')), 0.995 ** 10, places=4)
+
+    def test_default_install_date_is_start_date(self):
+        d = self.Solar({'start_date': '2025-03-01'})
+        self.assertEqual(d.install_date, self.pd.Timestamp('2025-03-01'))
+
+    def test_fade_lowers_output_by_the_same_share(self):
+        noon = self.pd.Timestamp('2025-06-21 12:00')
+        new = self.Solar({'install_date': '2025-06-21', 'clouds': False})
+        old = self.Solar({'install_date': '2015-06-21', 'clouds': False, 'degradation_per_year': 0.01})
+        self.assertAlmostEqual(old.get_value(datetime=noon) / new.get_value(datetime=noon), 0.99 ** 10, places=3)
+
+    def test_no_fade_when_zero(self):
+        d = self.Solar({'install_date': '2000-01-01', 'degradation_per_year': 0.0})
+        self.assertEqual(d.health(self.pd.Timestamp('2025-01-01')), 1.0)
+
+    def test_bad_fade(self):
+        with self.assertRaises(ValueError):
+            self.Solar({'degradation_per_year': -0.01})
+
 if __name__ == '__main__':
     unittest.main()

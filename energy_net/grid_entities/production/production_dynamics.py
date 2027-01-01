@@ -175,6 +175,12 @@ class SolarProductionDynamics(ProductionDynamics):
         intraday_persistence: how much one half-hour follows the last (default 0.7)
         seed:                 random seed (default 0)
 
+    Capacity fade (Solar3). Panels lose a little output every year:
+        degradation_per_year: share lost per year (default 0.005 = 0.5%, the
+                              usual figure for silicon PV; 0 = no ageing)
+        install_date:         when the panels were new (default = start_date)
+    Output is multiplied by (1 - degradation_per_year) ** years since install_date.
+
     get_value(datetime=..., time=...): uses `datetime` (the start of the half-hour)
     when given, otherwise start_date + `time` days.
     """
@@ -205,6 +211,10 @@ class SolarProductionDynamics(ProductionDynamics):
                 raise ValueError(f"{name} must be in [0, 1).")
         if self.intraday_sigma < 0:
             raise ValueError("intraday_sigma must be >= 0.")
+        self.degradation_per_year = float(p.get('degradation_per_year', 0.005))
+        if not 0.0 <= self.degradation_per_year < 1.0:
+            raise ValueError("degradation_per_year must be in [0, 1).")
+        self.install_date = pd.Timestamp(p.get('install_date', self.start_date))
         self._day_z = np.zeros(0)         # the daily chain, day 0 = WEATHER_ANCHOR
         self._slot_noise = {}             # day index -> 48 half-hour multipliers
 
@@ -277,12 +287,18 @@ class SolarProductionDynamics(ProductionDynamics):
         sunlight = clear_sky_irradiance(middle, self.latitude, self.longitude)[0]
         return float(self.capacity * self.performance_ratio * sunlight / 1000.0)
 
+    # ---------------- ageing ---------------- #
+    def health(self, when: pd.Timestamp) -> float:
+        """Share of the original output the panels still give (1.0 when new)."""
+        years = (pd.Timestamp(when) - self.install_date) / pd.Timedelta(days=365.25)
+        return float((1.0 - self.degradation_per_year) ** max(years, 0.0))
+
     def get_value(self, **kwargs) -> float:
         when = self.step_start(**kwargs)
         clear = self.clear_sky_value(when)
         if clear <= 0.0:
             return 0.0
-        return clear * self.clearness(when)
+        return clear * self.clearness(when) * self.health(when)
 
 
 def _load_production_data(data_file: str) -> Dict[float, float]:

@@ -38,6 +38,10 @@ def make_env(config: str, seed: int) -> PCSEnv:
         return PCSEnv(verbosity=0, include_shortage_penalty=False)
     if config == "realistic_home":
         return PCSEnv(**realistic_home_kwargs(seed=seed))
+    if config == "realistic_home_curtailed":
+        kwargs = realistic_home_kwargs(seed=seed)
+        kwargs["export_surplus"] = False
+        return PCSEnv(**kwargs)
     raise ValueError(config)
 
 
@@ -162,6 +166,7 @@ def run_config(config, timesteps, out_dir: Path, models: dict | None = None):
                 charge_efficiency=data["charge_efficiency"],
                 discharge_efficiency=data["discharge_efficiency"],
                 inverter_energy_max=data["inverter_energy_max"],
+                export_surplus=env.export_surplus,
             )
             lp = evaluate(
                 env, start, seed,
@@ -292,7 +297,7 @@ def main():
     parser.add_argument(
         "--configs",
         nargs="+",
-        default=["default", "realistic_home"],
+        default=["default", "realistic_home", "realistic_home_curtailed"],
     )
     args = parser.parse_args()
     out_dir = Path(args.out)
@@ -321,6 +326,7 @@ def main():
                     charge_efficiency=data["charge_efficiency"],
                     discharge_efficiency=data["discharge_efficiency"],
                     inverter_energy_max=data["inverter_energy_max"],
+                    export_surplus=env.export_surplus,
                 )
                 lp = evaluate(
                     env, start, seed,

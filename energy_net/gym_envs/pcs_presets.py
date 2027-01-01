@@ -36,4 +36,5 @@ def realistic_home_kwargs(seed=0):
         "battery_parameters": dict(REALISTIC_HOME_BATTERY),
         "inverter_power_max": 20.0,
         "production_units": [solar],
+        "export_surplus": True,
     }

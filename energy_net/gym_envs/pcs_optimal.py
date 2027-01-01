@@ -28,6 +28,7 @@ def solve_pcs_milp(
     charge_efficiency=1.0,
     discharge_efficiency=1.0,
     inverter_energy_max=None,
+    export_surplus=True,
 ):
     """Return a min-cost action sequence with perfect foresight."""
     consumption = np.asarray(consumption, dtype=float)
@@ -174,15 +175,19 @@ def solve_pcs_milp(
         row[ad] = -1.0 / eta_d
         add(row, -np.inf, SOC_MAX)
 
-        # import - export = agent terminal energy + net_load - served + stored
+        # Grid settlement. With export, leftover surplus is sold.
+        # Without export, unused surplus is curtailed and does not earn.
         row = np.zeros(n)
         row[imp] = 1.0
         row[exp] = -1.0
         row[ac] = -1.0
         row[ad] = 1.0
         row[served] = 1.0
-        row[stored] = -1.0
-        add(row, load, load)
+        if export_surplus:
+            row[stored] = -1.0
+            add(row, load, load)
+        else:
+            add(row, deficit, deficit)
 
         if deficit == 0.0:
             row = np.zeros(n)

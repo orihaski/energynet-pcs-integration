@@ -54,7 +54,7 @@ def test_default_pcsenv_matches_pre_integration_trajectory():
     assert sum(row[0] for row in rows) == pytest.approx(-15.570509307047958)
     blob = json.dumps(rows, separators=(",", ":"))
     assert hashlib.sha256(blob.encode()).hexdigest() == (
-        "889e20db56d62857e8c6eecdcfcf7c4db1849606119d228ab397dfd096d2efc5"
+        "4187f259e3c909be48b7445113254a86eacf14fa1a077233d09cfc55620ee251"
     )
 
 
@@ -121,9 +121,21 @@ def test_production_obs_only_when_solar_is_on():
     assert next_obs[-2] == pytest.approx(0.15)
 
 
-def test_full_battery_exports_surplus_production():
+def test_full_battery_curtails_surplus_by_default():
     unit = ProductionUnit(ConstProduction(5.0), {"production_capacity": 8.0})
     env = PCSEnv(verbosity=0, production_units=[unit])
+    env.reset(start_date="2025-07-10")
+    env.pcs.storage_units[0].reset(100.0)
+    info = env.step(np.zeros(1, dtype=np.float32))[4]
+    leftover = 5.0 - info["consumption_units"]
+    assert leftover > 0
+    assert info["grid_export_units"] == pytest.approx(0.0)
+    assert info["step_money"] == pytest.approx(0.0)
+
+
+def test_export_surplus_sells_leftover_production():
+    unit = ProductionUnit(ConstProduction(5.0), {"production_capacity": 8.0})
+    env = PCSEnv(verbosity=0, production_units=[unit], export_surplus=True)
     env.reset(start_date="2025-07-10")
     env.pcs.storage_units[0].reset(100.0)
     info = env.step(np.zeros(1, dtype=np.float32))[4]
@@ -165,4 +177,5 @@ def test_realistic_home_preset_runs_one_day():
         _, _, terminated, _, info = env.step(np.zeros(1, dtype=np.float32))
     assert terminated
     assert "production_units" in info
+    assert env.export_surplus is True
     assert info["total_wear_cost_so_far"] >= 0.0

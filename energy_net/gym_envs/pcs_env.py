@@ -73,7 +73,8 @@ class PCSEnv(gym.Env):
                  noise_seed=None,
                  constant_consumption: float = 0.0,
                  max_strategic_consumption: float = 0.0,
-                 strategic_daily_demand=None):
+                 strategic_daily_demand=None,
+                 export_surplus: bool = False):
         """
         Initialize the PCS environment
 
@@ -115,6 +116,9 @@ class PCSEnv(gym.Env):
             max_strategic_consumption: Cap on optional strategic demand.
                 The default PCS action still controls only the battery.
             strategic_daily_demand: Optional daily quota for strategic demand.
+            export_surplus: If True, production above consumption and battery
+                room is sold at the sell tariff. Default False keeps the
+                previous curtailment of unused surplus.
         """
         super().__init__()
 
@@ -267,6 +271,7 @@ class PCSEnv(gym.Env):
         self.consumption_unit = consumption_unit
         self.production_units = list(production_units or [])
         self.include_production_obs = len(self.production_units) > 0
+        self.export_surplus = bool(export_surplus)
 
         self.pcs = PCSUnit(
             storage_units=[battery],
@@ -893,9 +898,14 @@ class PCSEnv(gym.Env):
             net_load_units - battery_energy_used_for_consumption,
             0.0,
         )
-        # Meter balance: local production offsets demand, and any leftover
-        # surplus that the battery cannot store is exported.
-        net_grid_exchange = net_load_units + step_terminal_energy
+        if self.export_surplus:
+            # Optional net-metering: leftover surplus is sold at sell_tariff.
+            net_grid_exchange = net_load_units + step_terminal_energy
+        else:
+            # Previous settlement: unused surplus is curtailed, not exported.
+            net_grid_exchange = (
+                energy_sold_or_bought + uncovered_consumption_units
+            )
         shortage = uncovered_consumption_units > SHORTAGE_TOLERANCE
 
         # 4. The money component is always the POMDP net-metered bill.

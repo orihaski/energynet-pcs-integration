@@ -119,16 +119,26 @@ class DataDrivenProductionDynamics(ProductionDynamics):
     Production pattern based on external data loaded from a file.
     Interpolates values between data points and applies an optional scaling factor.
     Useful for replicating measured or historical production profiles.
-    """
-    def get_value(self, **kwargs) -> float:
-        time = kwargs.get('time', 0.0)
 
-        data_file = self.params.get('data_file')
-        if not data_file:
+    The file holds one day (time of day -> value). The environment passes
+    `time` in days since the start of the data, so only the time of day
+    (the fractional part) is used: day 3 at 06:00 reads the 06:00 value.
+    The file is read and checked once, when the dynamics is created.
+    """
+    def __init__(self, params: Dict[str, float]):
+        super().__init__(params)
+        self.data_file = self.params.get('data_file')
+        if not self.data_file:
             raise ValueError("No data file specified for DATA_DRIVEN pattern")
-        scale_factor = self.params.get('scale_factor', defs.DEFAULT_PROD_SCALE_FACTOR)
-        production_data = _load_production_data(data_file)
-        return _interpolate_production(time, production_data) * scale_factor
+        self.scale_factor = self.params.get('scale_factor', defs.DEFAULT_PROD_SCALE_FACTOR)
+        self.production_data = _load_production_data(self.data_file)
+        if not self.production_data:
+            raise ValueError(f"No production data found in {self.data_file}")
+
+    def get_value(self, **kwargs) -> float:
+        time = float(kwargs.get('time', 0.0) or 0.0)
+        time_of_day = time % 1.0
+        return _interpolate_production(time_of_day, self.production_data) * self.scale_factor
 
 def _load_production_data(data_file: str) -> Dict[float, float]:
     """

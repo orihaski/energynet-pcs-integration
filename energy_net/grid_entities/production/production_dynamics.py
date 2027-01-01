@@ -290,7 +290,10 @@ class SolarProductionDynamics(ProductionDynamics):
     # ---------------- ageing ---------------- #
     def health(self, when: pd.Timestamp) -> float:
         """Share of the original output the panels still give (1.0 when new)."""
-        years = (pd.Timestamp(when) - self.install_date) / pd.Timedelta(days=365.25)
+        when = pd.Timestamp(when)
+        if when.tzinfo is not None:
+            when = when.tz_convert(None)  # compare as naive UTC, like install_date
+        years = (when - self.install_date) / pd.Timedelta(days=365.25)
         return float((1.0 - self.degradation_per_year) ** max(years, 0.0))
 
     def get_value(self, **kwargs) -> float:

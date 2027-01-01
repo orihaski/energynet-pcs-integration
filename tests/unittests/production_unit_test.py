@@ -151,5 +151,43 @@ class TestProductionUnitReset(unittest.TestCase):
             second.append(unit.current_production)
         self.assertEqual(first, second)
 
+class TestProductionCapacity(unittest.TestCase):
+    """Bug2: production_capacity is enforced, and what is cut off is counted."""
+
+    def make(self, value, capacity=10.0):
+        dynamics = MagicMock(spec=EnergyDynamics)
+        dynamics.get_value.return_value = value
+        return ProductionUnit(dynamics=dynamics, config={'production_capacity': capacity})
+
+    def test_output_above_capacity_is_clipped(self):
+        unit = self.make(14.0)
+        unit.update(State({'time': 0.5}))
+        self.assertEqual(unit.current_production, 10.0)
+        self.assertEqual(unit._state.get_attribute('production'), 10.0)
+        self.assertAlmostEqual(unit.clipped_production, 4.0)
+
+    def test_clipped_energy_accumulates_and_resets(self):
+        unit = self.make(12.0)
+        for t in (0.1, 0.2, 0.3):
+            unit.update(State({'time': t}))
+        self.assertAlmostEqual(unit.total_clipped_production, 6.0)
+        unit.reset()
+        self.assertEqual(unit.total_clipped_production, 0.0)
+
+    def test_negative_output_becomes_zero(self):
+        unit = self.make(-3.0)
+        unit.update(State({'time': 0.5}))
+        self.assertEqual(unit.current_production, 0.0)
+        self.assertEqual(unit.clipped_production, 0.0)
+
+    def test_output_within_capacity_is_unchanged(self):
+        unit = self.make(7.5)
+        unit.update(State({'time': 0.5}))
+        self.assertEqual(unit.current_production, 7.5)
+
+    def test_negative_capacity_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self.make(1.0, capacity=-1.0)
+
 if __name__ == '__main__':
     unittest.main()

@@ -115,6 +115,15 @@ def evaluate(env, start, seed, action_fn, record=False):
     }
 
 
+def load_or_train(config: str, seed: int, timesteps: int, model_dir: Path, eval_only: bool):
+    path = model_dir / f"{config}_sac_seed{seed}.zip"
+    if path.exists():
+        return SAC.load(str(path), device="cpu")
+    if eval_only:
+        raise FileNotFoundError(path)
+    return train_sac(config, seed, timesteps, model_dir)
+
+
 def train_sac(config: str, seed: int, timesteps: int, model_dir: Path):
     env = make_env(config, seed)
     env.reset(seed=seed)
@@ -144,15 +153,15 @@ def gap_pct(cost, lp):
     return 100.0 * (cost - lp) / abs(lp)
 
 
-def run_config(config, timesteps, out_dir: Path, models: dict | None = None):
+def run_config(config, timesteps, out_dir: Path, models: dict | None = None, eval_only=False):
     rows = []
     models = {} if models is None else models
     sample = None
     for seed in SEEDS:
         if (config, seed) not in models:
-            print(f"Training SAC {config} seed={seed} steps={timesteps}", flush=True)
-            models[(config, seed)] = train_sac(
-                config, seed, timesteps, out_dir / "models"
+            print(f"Loading/training SAC {config} seed={seed} steps={timesteps}", flush=True)
+            models[(config, seed)] = load_or_train(
+                config, seed, timesteps, out_dir / "models", eval_only
             )
         model = models[(config, seed)]
         env = make_env(config, seed)
@@ -299,6 +308,7 @@ def main():
         nargs="+",
         default=["default", "realistic_home", "realistic_home_curtailed"],
     )
+    parser.add_argument("--eval-only", action="store_true")
     args = parser.parse_args()
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -308,7 +318,7 @@ def main():
     samples = {}
     for config in args.configs:
         rows, sample, models = run_config(
-            config, args.timesteps, out_dir, models=models
+            config, args.timesteps, out_dir, models=models, eval_only=args.eval_only
         )
         all_rows.extend(rows)
         samples[config] = sample
@@ -336,7 +346,10 @@ def main():
                 )
                 sac = evaluate(
                     env, start, seed,
-                    lambda obs, model=model: model.predict(obs, deterministic=True)[0],
+                    lambda obs, model=model: model.predict(
+                        np.asarray(obs[:109], dtype=np.float32),
+                        deterministic=True,
+                    )[0],
                 )
                 all_rows.append({
                     "config": "default_on_realistic_home",

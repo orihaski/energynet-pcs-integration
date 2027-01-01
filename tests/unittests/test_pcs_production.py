@@ -74,5 +74,18 @@ class TestPCSProduction(unittest.TestCase):
         dyn.get_value.assert_called_with(time=0.5, action=0.0)
 
 
+class TestPCSSolar(unittest.TestCase):
+    """Solar1 in the env: the solar unit follows the real hours of the episode."""
+
+    def test_solar_day_in_the_env(self):
+        from energy_net.grid_entities.production.production_dynamics import SolarProductionDynamics
+        unit = ProductionUnit(SolarProductionDynamics(), {'production_capacity': 8.0})
+        env = make_env([unit])
+        env.reset()
+        produced = [env.step(np.zeros(1, dtype=np.float32)) and env.pcs.get_production() for _ in range(48)]
+        self.assertEqual(produced[0], 0.0)                 # night
+        self.assertGreater(max(produced[20:28]), 3.0)      # July midday
+        self.assertGreater(sum(produced), 20.0)
+
 if __name__ == '__main__':
     unittest.main()

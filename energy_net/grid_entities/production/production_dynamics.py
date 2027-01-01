@@ -1,9 +1,13 @@
 import numpy as np
+import pandas as pd
 from abc import ABC, abstractmethod
 from typing import Dict
 from energy_net.common import defs
 from energy_net.foundation.dynamics import EnergyDynamics
 from energy_net.common.utils import load_data_from_yaml, interpolate_value
+from energy_net.grid_entities.production.solar_geometry import (
+    DEFAULT_LATITUDE, DEFAULT_LONGITUDE, clear_sky_irradiance,
+)
 
 class ProductionDynamics(EnergyDynamics):
     """
@@ -139,6 +143,57 @@ class DataDrivenProductionDynamics(ProductionDynamics):
         time = float(kwargs.get('time', 0.0) or 0.0)
         time_of_day = time % 1.0
         return _interpolate_production(time_of_day, self.production_data) * self.scale_factor
+
+class SolarProductionDynamics(ProductionDynamics):
+    """
+    Rooftop solar panels: output follows the sun's position at the real date and hour.
+
+    Output per half-hour = capacity x performance_ratio x (sunlight / 1000 W/m2),
+    with sunlight from a cloudless sky at the middle of the half-hour. So it is
+    0 at night, highest around noon, and higher in summer than in winter.
+
+    params (all optional):
+        capacity:          output per half-hour at 1000 W/m2 of sunlight (default 8.0)
+        performance_ratio: share that survives wiring, inverter and other losses (default 0.85)
+        latitude, longitude: location (default London, where the consumption data is from)
+        start_date:        the date of time == 0, used only when the environment
+                           does not pass the date (default 2025-07-09, the first
+                           day of the repo's test data)
+        step_minutes:      length of a step (default 30)
+
+    get_value(datetime=..., time=...): uses `datetime` (the start of the half-hour)
+    when given, otherwise start_date + `time` days.
+    """
+    DEFAULT_START_DATE = "2025-07-09"
+
+    def __init__(self, params: Dict[str, float] = None):
+        super().__init__(params or {})
+        p = self.params
+        self.capacity = float(p.get('capacity', 8.0))
+        self.performance_ratio = float(p.get('performance_ratio', 0.85))
+        self.latitude = float(p.get('latitude', DEFAULT_LATITUDE))
+        self.longitude = float(p.get('longitude', DEFAULT_LONGITUDE))
+        self.start_date = pd.Timestamp(p.get('start_date', self.DEFAULT_START_DATE))
+        self.step = pd.Timedelta(minutes=float(p.get('step_minutes', 30)))
+        if self.capacity < 0 or not 0 < self.performance_ratio <= 1:
+            raise ValueError("capacity must be >= 0 and performance_ratio in (0, 1].")
+
+    def step_start(self, **kwargs) -> pd.Timestamp:
+        """The date and time of the step: from the environment, or start_date + time."""
+        when = kwargs.get('datetime')
+        if when is not None:
+            return pd.Timestamp(when)
+        return self.start_date + pd.Timedelta(days=float(kwargs.get('time', 0.0) or 0.0))
+
+    def clear_sky_value(self, when: pd.Timestamp) -> float:
+        """Output of this half-hour under a cloudless sky."""
+        middle = pd.Timestamp(when) + self.step / 2
+        sunlight = clear_sky_irradiance(middle, self.latitude, self.longitude)[0]
+        return float(self.capacity * self.performance_ratio * sunlight / 1000.0)
+
+    def get_value(self, **kwargs) -> float:
+        return self.clear_sky_value(self.step_start(**kwargs))
+
 
 def _load_production_data(data_file: str) -> Dict[float, float]:
     """

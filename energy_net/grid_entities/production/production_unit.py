@@ -100,7 +100,13 @@ class ProductionUnit(ElementaryGridEntity):
 
         # Delegate the production calculation to the dynamics and enforce physical bounds:
         # a unit cannot produce less than 0 or more than its capacity.
-        raw_production = float(self.dynamics.get_value(time=time_value, action=action_value))
+        # When the environment gives the real date and time, pass it on (season-aware dynamics use it).
+        current_datetime = state.get_attribute('datetime')
+        if current_datetime is not None:
+            raw_production = float(self.dynamics.get_value(time=time_value, action=action_value,
+                                                            datetime=current_datetime))
+        else:
+            raw_production = float(self.dynamics.get_value(time=time_value, action=action_value))
         self.current_production = max(0.0, min(raw_production, self.production_capacity))
         self.clipped_production = max(raw_production - self.production_capacity, 0.0)
         self.total_clipped_production += self.clipped_production

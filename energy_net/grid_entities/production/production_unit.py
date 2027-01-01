@@ -29,8 +29,13 @@ class ProductionUnit(ElementaryGridEntity):
         # Ensure that 'production_capacity' is provided in the configuration
         assert 'production_capacity' in config, "Missing 'production_capacity' in ProductionUnit configuration."
 
-        self.production_capacity: float = config['production_capacity']
+        self.production_capacity: float = float(config['production_capacity'])
+        if self.production_capacity < 0.0:
+            raise ValueError("production_capacity must be non-negative.")
         self.current_production: float = 0.0
+        # Energy the dynamics asked for above the capacity (lost to the limit), last step and in total.
+        self.clipped_production: float = 0.0
+        self.total_clipped_production: float = 0.0
         self.initial_production: float = self.current_production
 
         # Get custom state attributes from config
@@ -93,9 +98,18 @@ class ProductionUnit(ElementaryGridEntity):
             # Clear the pending action after using it
             self._state.remove_attribute('pending_action')
 
-        # Delegate the production calculation to the dynamics
-        previous_production = self.current_production
-        self.current_production = self.dynamics.get_value(time=time_value, action=action_value)
+        # Delegate the production calculation to the dynamics and enforce physical bounds:
+        # a unit cannot produce less than 0 or more than its capacity.
+        # When the environment gives the real date and time, pass it on (season-aware dynamics use it).
+        current_datetime = state.get_attribute('datetime')
+        if current_datetime is not None:
+            raw_production = float(self.dynamics.get_value(time=time_value, action=action_value,
+                                                            datetime=current_datetime))
+        else:
+            raw_production = float(self.dynamics.get_value(time=time_value, action=action_value))
+        self.current_production = max(0.0, min(raw_production, self.production_capacity))
+        self.clipped_production = max(raw_production - self.production_capacity, 0.0)
+        self.total_clipped_production += self.clipped_production
 
         # Update internal state
         self._state.set_attribute('time', time_value)
@@ -104,8 +118,15 @@ class ProductionUnit(ElementaryGridEntity):
     def reset(self) -> None:
         """
         Resets the production unit to its initial production level.
+
+        The dynamics are reset too, so a dynamics with internal state (for
+        example random weather) starts every episode from the same point.
         """
+        if hasattr(self.dynamics, 'reset'):
+            self.dynamics.reset()
         self.current_production = self.initial_production
+        self.clipped_production = 0.0
+        self.total_clipped_production = 0.0
 
         # Reset internal state
         self._state.set_attribute('production', self.initial_production)

@@ -66,7 +66,8 @@ class PCSEnv(gym.Env):
                  verbosity: int = 2,
                  include_shortage_penalty: bool = False,
                  battery_parameters: dict | None = None,
-                 inverter_power_max: float = float('inf')):
+                 inverter_power_max: float = float('inf'),
+                 production_units=None):
         """
         Initialize the PCS environment
 
@@ -91,6 +92,11 @@ class PCSEnv(gym.Env):
             inverter_power_max: Maximum net battery power in energy units
                 per hour, shared by the agent's action and the automatic
                 distribution. The action is served first. Unlimited by default.
+            production_units: Optional list of ProductionUnit objects
+                (for example rooftop solar). Default None: no production,
+                as before. Each step they receive the time in days since
+                the start of the data and the real date and time of the
+                half-hour ('datetime', its start).
         """
         super().__init__()
 
@@ -237,7 +243,8 @@ class PCSEnv(gym.Env):
 
         self.pcs = PCSUnit(
             storage_units=[battery],
-            consumption_units=[consumption_unit]
+            consumption_units=[consumption_unit],
+            production_units=list(production_units or [])
         )
 
         # ==============================================================
@@ -814,6 +821,8 @@ class PCSEnv(gym.Env):
         current_time_relative = (self.current_datetime - self.test_start_date).total_seconds() / 86400
         state = State()
         state.set_attribute('time', current_time_relative)
+        # The real date and time of this half-hour, so units can follow the calendar (season, weather).
+        state.set_attribute('datetime', pd.Timestamp(interval_start))
 
         # Apply action to the Battery via the PCS wrapper.
         # The action is an energy request; the battery expects power.

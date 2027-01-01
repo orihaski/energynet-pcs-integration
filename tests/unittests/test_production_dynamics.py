@@ -1,6 +1,8 @@
 """Tests for the production dynamics (production_dynamics.py)."""
 import unittest
 
+import numpy as np
+
 from energy_net.grid_entities.production.production_dynamics import DataDrivenProductionDynamics
 
 PROFILE = """production_data:
@@ -53,7 +55,7 @@ class TestSolarSunAndSeason(unittest.TestCase):
     def setUp(self):
         from energy_net.grid_entities.production.production_dynamics import SolarProductionDynamics
         self.Solar = SolarProductionDynamics
-        self.d = SolarProductionDynamics()
+        self.d = SolarProductionDynamics({'clouds': False})
 
     def day(self, date):
         import pandas as pd
@@ -81,7 +83,7 @@ class TestSolarSunAndSeason(unittest.TestCase):
 
     def test_time_without_datetime_uses_start_date(self):
         import pandas as pd
-        d = self.Solar({'start_date': '2025-06-21'})
+        d = self.Solar({'start_date': '2025-06-21', 'clouds': False})
         self.assertAlmostEqual(d.get_value(time=0.5), d.get_value(datetime=pd.Timestamp('2025-06-21 12:00')))
         self.assertAlmostEqual(d.get_value(time=3.5), d.get_value(datetime=pd.Timestamp('2025-06-24 12:00')))
 
@@ -92,12 +94,78 @@ class TestSolarSunAndSeason(unittest.TestCase):
     def test_capacity_scales_output(self):
         import pandas as pd
         noon = pd.Timestamp('2025-06-21 12:00')
-        big = self.Solar({'capacity': 16.0})
+        big = self.Solar({'capacity': 16.0, 'clouds': False})
         self.assertAlmostEqual(big.get_value(datetime=noon), 2 * self.d.get_value(datetime=noon))
 
     def test_bad_parameters(self):
         with self.assertRaises(ValueError):
             self.Solar({'performance_ratio': 1.5})
+
+class TestSolarClouds(unittest.TestCase):
+    """Solar2: daily clearness with persistence, half-hour jumps, reproducible by seed."""
+
+    def setUp(self):
+        import pandas as pd
+        from energy_net.grid_entities.production.production_dynamics import SolarProductionDynamics
+        self.pd = pd
+        self.Solar = SolarProductionDynamics
+
+    def days(self, n, start="2024-01-01"):
+        return self.pd.date_range(start, periods=n, freq="D")
+
+    def test_clouds_lower_output(self):
+        noon = self.pd.Timestamp("2025-06-21 12:00")
+        cloudy, clear = self.Solar(), self.Solar({'clouds': False})
+        self.assertLessEqual(cloudy.get_value(datetime=noon), clear.get_value(datetime=noon))
+
+    def test_same_seed_same_weather_in_any_order(self):
+        days = list(self.days(30))
+        a = [self.Solar({'seed': 4}).daily_clearness(d) for d in days]
+        b_dyn = self.Solar({'seed': 4})
+        b = {d: b_dyn.daily_clearness(d) for d in reversed(days)}
+        self.assertEqual(a, [b[d] for d in days])
+
+    def test_different_seed_different_weather(self):
+        days = self.days(30)
+        a = [self.Solar({'seed': 1}).daily_clearness(d) for d in days]
+        b = [self.Solar({'seed': 2}).daily_clearness(d) for d in days]
+        self.assertNotEqual(a, b)
+
+    def test_average_clearness_matches_the_parameter(self):
+        d = self.Solar({'clearness_mean': 0.5, 'clearness_std': 0.1})
+        values = [d.daily_clearness(x) for x in self.days(2000)]
+        self.assertAlmostEqual(float(np.mean(values)), 0.5, delta=0.02)
+        self.assertTrue(all(0.05 <= v <= 1.0 for v in values))
+
+    def test_persistence_links_neighbouring_days(self):
+        def lag1(rho):
+            d = self.Solar({'day_persistence': rho, 'clearness_std': 0.1})
+            v = np.array([d.daily_clearness(x) for x in self.days(3000)])
+            return np.corrcoef(v[:-1], v[1:])[0, 1]
+        self.assertLess(abs(lag1(0.0)), 0.06)
+        self.assertAlmostEqual(lag1(0.8), 0.8, delta=0.06)
+
+    def test_monthly_means(self):
+        means = {m: (0.3 if m in (12, 1, 2) else 0.7) for m in range(1, 13)}
+        d = self.Solar({'clearness_mean': means, 'clearness_std': 0.05})
+        jan = np.mean([d.daily_clearness(x) for x in self.days(31, "2024-01-01")])
+        jul = np.mean([d.daily_clearness(x) for x in self.days(31, "2024-07-01")])
+        self.assertLess(jan, 0.4)
+        self.assertGreater(jul, 0.6)
+
+    def test_half_hour_jumps(self):
+        day = self.pd.date_range("2025-06-21 08:00", periods=16, freq="30min")
+        smooth = self.Solar({'intraday_sigma': 0.0})
+        jumpy = self.Solar({'intraday_sigma': 0.3})
+        self.assertEqual(len({round(smooth.clearness(t), 9) for t in day}), 1)
+        self.assertGreater(len({round(jumpy.clearness(t), 9) for t in day}), 8)
+
+    def test_night_stays_zero(self):
+        self.assertEqual(self.Solar().get_value(datetime=self.pd.Timestamp("2025-06-21 00:00")), 0.0)
+
+    def test_bad_persistence(self):
+        with self.assertRaises(ValueError):
+            self.Solar({'day_persistence': 1.0})
 
 if __name__ == '__main__':
     unittest.main()

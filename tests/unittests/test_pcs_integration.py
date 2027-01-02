@@ -10,7 +10,7 @@ import pytest
 from energy_net.foundation.dynamics import EnergyDynamics
 from energy_net.grid_entities.production.production_unit import ProductionUnit
 from energy_net.gym_envs.pcs_env import PCSEnv
-from energy_net.gym_envs.pcs_optimal import solve_pcs_milp
+from energy_net.gym_envs.pcs_optimal import solve_pcs_milp, wear_cost_per_cell_unit
 from energy_net.gym_envs.pcs_presets import realistic_home_kwargs
 
 
@@ -166,6 +166,90 @@ def test_default_milp_replay_matches_env_bill():
     for action in plan["actions"]:
         money += env.step(np.array([action], dtype=np.float32))[4]["step_money"]
     assert -money == pytest.approx(plan["objective_cost"], abs=1e-4)
+
+
+def _replay_bill(env, start, actions, seed=0):
+    env.reset(start_date=start, seed=seed)
+    money = 0.0
+    for action in actions:
+        money += env.step(np.array([action], dtype=np.float32))[4]["step_money"]
+    return -money
+
+
+def test_fixed_milp_is_not_worse_than_idle_and_can_leave_a_deficit():
+    env = PCSEnv(verbosity=0)
+    start = "2025-07-10"
+    env.reset(start_date=start)
+    times = pd.date_range(start, periods=48, freq="30min")
+    demand = env.test_df.loc[times, "Consumption"].to_numpy(dtype=float)
+    buy, sell = [], []
+    for ts in times:
+        env.current_datetime = ts
+        env.cached_day_prices = None
+        env.last_price_update_date = None
+        b, s = env._get_current_prices()
+        buy.append(b)
+        sell.append(s)
+    plan = solve_pcs_milp(demand, buy, sell)
+    idle = _replay_bill(env, start, np.zeros(48))
+    assert plan["objective_cost"] <= idle + 1e-6
+    assert _replay_bill(env, start, plan["actions"]) == pytest.approx(plan["objective_cost"], abs=1e-4)
+
+    # The inverted cover switch forced full deficit coverage. On this day the
+    # old solver objective was about 0.2573; partial coverage is cheaper.
+    partial = solve_pcs_milp(
+        consumption=[2.44, 5.46, 0.26, 4.94, 2.49, 4.98],
+        buy=[0.475, 0.107, 0.439, 0.077, 0.221, 0.243],
+        sell=[0.234, 0.084, 0.292, 0.030, 0.080, 0.175],
+        production=[0.06, 2.19, 0.47, 3.92, 1.64, 4.22],
+        charge_efficiency=0.95,
+        discharge_efficiency=0.95,
+        export_surplus=True,
+    )
+    assert partial["objective_cost"] < 0.20
+
+
+def test_wear_aware_milp_can_beat_idle_total_cost():
+    price = wear_cost_per_cell_unit(20000, 4000, capacity=100)
+    assert price == pytest.approx(0.025)
+    # One stored unit later avoids a buy of 0.40 and costs 2 * 0.025 of wear
+    # if efficiencies are 1. The wear-aware plan should still store.
+    plan = solve_pcs_milp(
+        consumption=[0.0, 4.0],
+        buy=[0.10, 0.40],
+        sell=[0.05, 0.05],
+        production=[4.0, 0.0],
+        export_surplus=True,
+        wear_cost_per_unit=price,
+    )
+    idle_total = 4.0 * 0.40 - 4.0 * 0.05
+    assert plan["objective_cost"] < idle_total
+
+
+def test_persist_battery_wear_is_off_by_default():
+    env = PCSEnv(
+        verbosity=0,
+        battery_parameters={"cycle_life": 4000, "replacement_cost": 20000},
+    )
+    env.reset(start_date="2025-07-10")
+    env.step(np.array([5.0], dtype=np.float32))
+    worn = env.pcs.storage_units[0].wear
+    assert worn > 0
+    env.reset(start_date="2025-07-10")
+    assert env.pcs.storage_units[0].wear == 0.0
+
+    kept = PCSEnv(
+        verbosity=0,
+        battery_parameters={"cycle_life": 4000, "replacement_cost": 20000},
+        persist_battery_wear=True,
+    )
+    kept.reset(start_date="2025-07-10")
+    kept.step(np.array([5.0], dtype=np.float32))
+    worn = kept.pcs.storage_units[0].wear
+    kept.reset(start_date="2025-07-10")
+    assert kept.pcs.storage_units[0].wear == pytest.approx(worn)
+    kept.close()
+    env.close()
 
 
 def test_realistic_home_preset_runs_one_day():

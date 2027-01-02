@@ -75,7 +75,8 @@ class PCSEnv(gym.Env):
                  max_strategic_consumption: float = 0.0,
                  strategic_daily_demand=None,
                  export_surplus: bool = False,
-                 include_wear_in_reward: bool = True):
+                 include_wear_in_reward: bool = True,
+                 persist_battery_wear: bool = False):
         """
         Initialize the PCS environment
 
@@ -123,6 +124,8 @@ class PCSEnv(gym.Env):
             include_wear_in_reward: If True, subtract battery wear cost from
                 the reward. Default True keeps the previous reward. Wear is
                 still recorded in info when this is False.
+            persist_battery_wear: If True, keep battery wear and capacity fade
+                across episode resets. Default False resets wear each episode.
         """
         super().__init__()
 
@@ -152,6 +155,7 @@ class PCSEnv(gym.Env):
             raise ValueError("shortage_penalty must be nonnegative")
         self.include_shortage_penalty = include_shortage_penalty
         self.include_wear_in_reward = include_wear_in_reward
+        self.persist_battery_wear = persist_battery_wear
         self.action_scale = action_scale
         if price_strategy is None:
             self.price_strategy = SineWavePriceStrategy()
@@ -774,7 +778,12 @@ class PCSEnv(gym.Env):
         self.current_datetime = candidate
 
         # Reset physical units without consuming demand.
+        saved_wear = None
+        if self.persist_battery_wear and self.pcs.storage_units:
+            saved_wear = float(self.pcs.storage_units[0].wear)
         self.pcs.reset(initial_storage_unit_level=0)
+        if saved_wear is not None:
+            self.pcs.storage_units[0].wear = saved_wear
         self.last_action = None
 
         previous_time = (

@@ -2,10 +2,12 @@
 
 The MILP copies the env rule that automatic service is mandatory: leftover
 demand is taken from the battery if it can, and leftover solar is stored if
-the battery has room. Charge and discharge use linear efficiencies. Wear,
-charge taper, and load-dependent inverter losses are ignored, so the plan is
-exact for the default ideal battery and approximate for `realistic_home`.
-Replay the actions in PCSEnv to score the bill under the full physics.
+the battery has room. Charge and discharge use linear efficiencies. Charge
+taper and load-dependent inverter losses are ignored, so the plan is exact
+for the default ideal battery and approximate for `realistic_home`.
+`wear_cost_per_unit` optionally charges linear wear on each unit of cell
+energy moved. Replay the actions in PCSEnv to score the bill under the full
+physics.
 """
 
 from __future__ import annotations
@@ -18,6 +20,18 @@ ACTION_MAX = 10.0
 SOC_MIN = 0.0
 SOC_MAX = 100.0
 BIG_M = 200.0
+BATTERY_CAPACITY = 100.0
+
+
+def wear_cost_per_cell_unit(replacement_cost, cycle_life, capacity=BATTERY_CAPACITY):
+    """Wear price of moving one cell-energy unit, with dod_exponent=1.
+
+    One full cycle moves 2 * capacity. The price of that cycle is
+    replacement_cost / cycle_life.
+    """
+    if cycle_life <= 0 or capacity <= 0:
+        raise ValueError("cycle_life and capacity must be positive")
+    return float(replacement_cost) / (float(cycle_life) * 2.0 * float(capacity))
 
 
 def solve_pcs_milp(
@@ -29,6 +43,7 @@ def solve_pcs_milp(
     discharge_efficiency=1.0,
     inverter_energy_max=None,
     export_surplus=True,
+    wear_cost_per_unit=0.0,
 ):
     """Return a min-cost action sequence with perfect foresight."""
     consumption = np.asarray(consumption, dtype=float)
@@ -43,6 +58,9 @@ def solve_pcs_milp(
     horizon = len(consumption)
     eta_c = float(charge_efficiency)
     eta_d = float(discharge_efficiency)
+    wear_price = float(wear_cost_per_unit)
+    if wear_price < 0:
+        raise ValueError("wear_cost_per_unit must be nonnegative")
     step_cap = ACTION_MAX if inverter_energy_max is None else min(
         ACTION_MAX, float(inverter_energy_max)
     )
@@ -58,6 +76,11 @@ def solve_pcs_milp(
     for t in range(horizon):
         c[index["imp"] + t] = buy[t]
         c[index["exp"] + t] = -sell[t]
+        # Cell energy moved: eta_c * charge and discharge / eta_d.
+        c[index["ac"] + t] = wear_price * eta_c
+        c[index["ad"] + t] = wear_price / eta_d
+        c[index["served"] + t] = wear_price / eta_d
+        c[index["stored"] + t] = wear_price * eta_c
 
     lb = np.zeros(n)
     ub = np.full(n, np.inf)
@@ -126,8 +149,8 @@ def solve_pcs_milp(
         row[s] = eta_d
         row[ac] = eta_d * eta_c
         row[ad] = -1.0
-        row[zc] = BIG_M
-        add(row, deficit, np.inf)  # z=1 => deliverable >= deficit
+        row[zc] = -BIG_M
+        add(row, deficit - BIG_M, np.inf)  # z=1 => deliverable >= deficit
         row = np.zeros(n)
         row[s] = eta_d
         row[ac] = eta_d * eta_c

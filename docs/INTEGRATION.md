@@ -15,6 +15,7 @@ Default `PCSEnv()` is unchanged: new options stay off, the observation stays 109
 - When production is on, the observation adds previous production and previous net load (111 channels). `info` then also reports `production_units` and `net_load_units`.
 - Surplus beyond battery capacity was previously curtailed. `export_surplus=False` keeps that settlement. `export_surplus=True` sells the leftover at the existing sell tariff.
 - `include_wear_in_reward=True` keeps the previous reward, which subtracts battery wear. Setting it to False leaves wear in `info` and scores the reward on the electricity bill only. Default `PCSEnv()` is unchanged.
+- `persist_battery_wear=False` still resets wear every episode. Setting it to True keeps wear and capacity fade across resets.
 
 ### `energy_net/grid_entities/consumption/consumption_unit.py`
 
@@ -34,7 +35,9 @@ Default `PCSEnv()` is unchanged: new options stay off, the observation stays 109
 
 - Perfect-foresight MILP for one 48-step day.
 - Linear charge/discharge efficiencies; mandatory automatic service.
-- Wear, charge taper, and load-dependent inverter losses are ignored. Replay the actions in `PCSEnv` to score the bill under the full physics.
+- The cover switch `z=1 => deliverable >= deficit` had the big-M sign inverted, so a partial discharge was infeasible. That is fixed. Absorb switches were already oriented correctly.
+- `wear_cost_per_unit` optionally adds linear wear. With `dod_exponent=1`, one full cycle moves `2 * capacity`, so the price of one cell-energy unit is `replacement_cost / (cycle_life * 2 * capacity)`.
+- Charge taper and load-dependent inverter losses are still ignored. Replay the actions in `PCSEnv` to score the bill under the full physics.
 - On the default env the replay matches the MILP objective to about `1e-8`.
 
 ### Tests and benchmark
@@ -43,6 +46,7 @@ Default `PCSEnv()` is unchanged: new options stay off, the observation stays 109
 - `tests/unittests/test_pcs_pomdp_rewards.py` checks that wear can be recorded without being subtracted from the reward.
 - `scripts/run_integration_benchmark.py` trains SAC and compares LP, idle, random, and SAC.
 - `scripts/run_long_training.py` repeats that comparison after longer `realistic_home` training.
+- `scripts/run_fixed_lp_benchmark.py` re-scores both LP variants after the cover-switch fix.
 
 Merged teammate code was otherwise left as submitted. The production timezone fix in `be71e9d` is included.
 
@@ -109,7 +113,7 @@ Random is close to the earlier 13.4180 figure; the generator protocol here is `d
 | 2025-10-25 | -0.6090 | 3.9228 | 3.9458 | 8.2770 | 533.07% |
 | 2025-11-15 | -2.8655 | 2.1139 | 2.2572 | 6.7596 | 191.43% |
 
-After 40k steps the `realistic_home` SAC policy mostly requests discharge from an empty battery. The battery clips those requests, so the bill stays close to idle. That is a short-training result, not a converged controller.
+After 40k steps the `realistic_home` SAC policy mostly requests discharge from an empty battery. The battery clips those requests, so the bill stays close to idle. The LP bill 3.7688 in this table is the old solver, before the cover-switch fix. The corrected numbers are in the fixed LP benchmark below.
 
 ### `realistic_home` with surplus curtailed
 
@@ -147,7 +151,9 @@ On seeds 0-4 the LP bill is 3.7688 and idle is 7.5604. On seeds 0-1 the LP bill 
 
 ### Why more steps did not help
 
-The training reward subtracts wear. With the illustrative pack, `replacement_cost / cycle_life = 20000 / 4000 = 5` per full cycle. LP replay lowers the mean bill from 7.56 to 3.77, but it pays 8.91 in wear, so bill + wear is 12.68. Idle pays 7.56 + 0.06 = 7.62. The reward therefore prefers idle over the bill-optimal LP plan. Longer training converges to that preference. Observation size and the action range are not the cause: the same SAC setup learns the default environment, and a bill-only reward on the same `realistic_home` observations does use the battery.
+The earlier bill-optimal LP was the inverted-switch plan, with replay bill 3.77 and wear 8.91. That plan is not the corrected optimum. After the fix, the bill-optimal replay bill is 3.45 and wear is 7.80, so bill + wear is 11.25, still worse than idle 7.62. A wear-aware LP is different: mean bill 5.42, wear 1.81, total 7.23, better than idle on 16 of 25 days. Battery use can pay under the illustrative wear price. The corrected bill-optimal plan still cycles too much once wear is counted.
+
+From-scratch SAC with wear in the reward still collapses to requesting discharge from an empty battery, including after reward scaling, feasible-action clipping, lower entropy, and 80k steps. Bill-only pretraining, wear annealing, and SAC fine-tuning after a successful clone all fell back toward idle. The run that beat idle fitted the SAC actor to wear-aware LP actions and did not continue with SAC gradient updates.
 
 ### Follow-up: leave wear out of the reward
 
@@ -160,15 +166,47 @@ The training reward subtracts wear. With the illustrative pack, `replacement_cos
 | SAC, wear in reward, 200k | 7.4332 | 333.21% | 0.0674 | 48.00 | 7.5006 |
 | Idle | 7.5604 | 382.36% | 0.0587 | 0.00 | 7.6191 |
 
-The bill-only agent closes most of the gap to LP. It still pays wear, so its bill + wear (11.10) remains worse than idle (7.62). That is consistent with the reward diagnosis: once wear is charged, idle is the better training objective under these battery prices. Default `PCSEnv()` still subtracts wear.
+The bill-only agent closes most of the bill gap, but its bill + wear (11.10) remains worse than idle (7.62). Default `PCSEnv()` still subtracts wear.
+
+## Fixed LP benchmark
+
+Same five days and seeds 0-4. Gap is versus the wear-aware LP total, bill + wear. Default wear is zero, so the two LP variants match.
+
+### Default
+
+| Policy | Mean bill | Wear | Total | Gap vs wear-aware LP total |
+|---|---:|---:|---:|---:|
+| LP bill-optimal | 4.7944 | 0.0000 | 4.7944 | 0.00% |
+| LP wear-aware | 4.7944 | 0.0000 | 4.7944 | 0.00% |
+| SAC, 40k from scratch | 6.2420 | 0.0000 | 6.2420 | 52.10% |
+| Idle | 12.1905 | 0.0000 | 12.1905 | 220.14% |
+| Random | 13.4673 | 0.0000 | 13.4673 | 269.77% |
+
+### `realistic_home`
+
+| Policy | Mean bill | Wear | Total | Gap vs wear-aware LP total |
+|---|---:|---:|---:|---:|
+| LP wear-aware | 5.4223 | 1.8067 | 7.2290 | 0.00% |
+| SAC actor fitted to wear-aware LP | 5.8114 | 1.4849 | 7.2963 | 4.51% |
+| SAC, 40k from scratch, wear in reward | 7.4332 | 0.0674 | 7.5006 | 24.28% |
+| Idle | 7.5604 | 0.0587 | 7.6191 | 29.31% |
+| SAC, 100k, bill-only reward | 4.4863 | 6.6151 | 11.1014 | 103.94% |
+| LP bill-optimal | 3.4470 | 7.8009 | 11.2479 | 93.91% |
+| Random | 11.5305 | 5.8752 | 17.4057 | 374.11% |
+
+The fitted actor beats idle on mean total, 7.2963 vs 7.6191, and is within 4.51% of the wear-aware LP. It wins on 12 of 25 days. From-scratch SAC wins on 9 of 25 days only because idle pays a little automatic-service wear. Battery values remain the illustrative storage-PR example, not a data sheet.
+
+![realistic_home total cost](../results/integration_2027-01-01/fixed_lp/total_by_policy_realistic_home.png)
+
+![default total cost](../results/integration_2027-01-01/fixed_lp/total_by_policy_default.png)
 
 ## Known limitations and next steps
 
 - Battery numbers are illustrative. Replace them with a real pack and inverter.
 - Solar is synthetic. Calibrate capacity, clouds, and location on measured production.
 - Wear resets every episode, so one-day fade is negligible while the wear cost is not.
-- The MILP ignores wear, taper, and inverter losses. Use the replay bill, not the MILP objective, on `realistic_home`.
-- 40k to 500k SAC steps with wear in the reward stay near idle on `realistic_home`. The illustrative wear price is larger than the bill savings from cycling.
+- The MILP can charge linear wear, but it still ignores taper and inverter losses. Use the replay bill and wear, not the MILP objective, on `realistic_home`.
+- From-scratch SAC with wear in the reward still stays near idle. Fitting the actor to wear-aware LP actions beats idle on mean total; later SAC updates removed that gain.
 - Strategic consumption is configurable, but the default PCS action still controls only the battery.
 - `PCSEnv` passes naive timestamps. The merged production fix also accepts timezone-aware datetimes.
 
@@ -178,10 +216,10 @@ The bill-only agent closes most of the gap to LP. It still pays wear, so its bil
 - התנהגות ברירת המחדל לא השתנתה: 109 ערוצי תצפית, בלי רעש, בלי סולארי, ועודף ייצור עדיין נחתך אלא אם מדליקים `export_surplus`.
 - נוספה תצורת `realistic_home` עם רעש, סוללה לא אידיאלית, סולארי וייצוא עודף. ערכי הסוללה הם דוגמה להמחשה בלבד.
 - בסביבת ברירת המחדל שוחזר הבסיס: LP 4.7944, SAC 6.2420, פער 52.1%.
-- ב-`realistic_home` חשבון החשמל של LP הוא 3.77, של idle 7.56, ושל SAC אחרי 40 אלף צעדים 7.43 — כמעט כמו idle.
-- אימון ארוך יותר לא סגר את הפער: ב-100 אלף וב-200 אלף צעדים החשבון נשאר 7.43, וב-500 אלף על זרעים 0-1 החשבון 7.71 מול idle 7.74. הסוכן עדיין מבקש פריקה מול סוללה ריקה.
-- הסיבה היא מחיר הבלאי בפרס: סוללה לדוגמה עולה 20,000 ו-4,000 מחזורים, כלומר 5 למחזור מלא. תוכנית ה-LP מורידה את החשבון, אבל בלאי של 8.91 הופך את bill+wear ל-12.68, גרוע מ-idle 7.62.
-- כשהבלאי לא נכלל בפרס, SAC אחרי 100 אלף צעדים הגיע לחשבון 4.49 ופער 95.8% מול LP. הוא עדיין משלם בלאי 6.62, ולכן bill+wear נשאר גרוע מ-idle. ברירת המחדל של `PCSEnv` לא השתנתה.
-- ייצוא עודף מול חיתוך משנה את חשבון ה-LP רק במעט בימים שנבדקו.
-- סוכן שאומן על סביבת ברירת המחדל והוערך ב-`realistic_home` קיבל חשבון 4.84, אבל שילם עלות בלאי גבוהה ולא ראה ייצור.
-- הצעדים הבאים: ערכי סוללה אמיתיים, כיול סולארי על מדידות, והחלטה האם מדד האימון הוא החשבון או החשבון ועוד בלאי.
+- תוקן באג ב-LP: אילוץ הכיסוי היה הפוך, ולכן פריקה חלקית לא הייתה אפשרית. בסביבת ברירת המחדל התוצאה נשארה 4.7944.
+- אחרי התיקון, LP שממזער רק את החשבון ב-`realistic_home` מגיע לחשבון 3.45, אבל עם בלאי העלות הכוללת 11.25, עדיין גרועה מ-idle 7.62.
+- LP שמודע לבלאי מגיע לעלות כוללת 7.23, טוב מ-idle 7.62, וטוב ממנו ב-16 מתוך 25 ימים. לכן שימוש בסוללה כן יכול להשתלם גם עם מחיר הבלאי להמחשה.
+- SAC מאופס עם בלאי בפרס עדיין נשאר ליד idle. שחקן SAC שהותאם לפעולות ה-LP המודע לבלאי הגיע לעלות כוללת 7.30, פער 4.5% מה-LP. עדכוני SAC אחר כך מחקו את השיפור.
+- כשהבלאי לא נכלל בפרס, SAC אחרי 100 אלף צעדים הגיע לחשבון 4.49, אבל העלות הכוללת 11.10 נשארה גרועה מ-idle.
+- ערכי הסוללה הם דוגמה להמחשה בלבד. ברירת המחדל של `PCSEnv` לא השתנתה, כולל איפוס בלאי בכל פרק אלא אם מדליקים `persist_battery_wear`.
+- הצעדים הבאים: ערכי סוללה אמיתיים, כיול סולארי על מדידות, ואימון SAC ששומר על מדיניות שכבר מנצחת את idle.

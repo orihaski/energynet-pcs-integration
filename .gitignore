@@ -159,3 +159,4 @@ results/*
 results/integration_2027-01-01/models/
 results/integration_2027-01-01/long_training/models/
 results/integration_2027-01-01/long_training/**/models/
+results/integration_2027-01-01/fixed_lp/models/

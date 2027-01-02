@@ -153,4 +153,10 @@ checklink/cookies.txt
 
 # Generated example and tutorial outputs
 tests/unittests/logs/
-results/
+results/*
+!results/integration_2027-01-01/
+!results/integration_2027-01-01/**
+results/integration_2027-01-01/models/
+results/integration_2027-01-01/long_training/models/
+results/integration_2027-01-01/long_training/**/models/
+results/integration_2027-01-01/fixed_lp/models/

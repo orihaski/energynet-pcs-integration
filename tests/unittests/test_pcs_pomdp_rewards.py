@@ -225,6 +225,19 @@ def test_wear_cost_is_charged_apart_from_bill_and_penalty(tmp_path, penalized):
         env.close()
 
 
+def test_wear_can_be_left_out_of_the_reward(tmp_path):
+    env = _env(tmp_path, battery_parameters={
+        "cycle_life": 500, "replacement_cost": 1000,
+    }, include_wear_in_reward=False)
+    try:
+        env.reset(start_date="2025-01-02 00:00")
+        _, reward, _, _, info = env.step(np.array([3.0], dtype=np.float32))
+        assert info["wear_cost"] == pytest.approx(0.06)
+        assert reward == pytest.approx(info["step_money"])
+    finally:
+        env.close()
+
+
 def test_wear_is_free_by_default(tmp_path):
     env = _env(tmp_path)
     try:

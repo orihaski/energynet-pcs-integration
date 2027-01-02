@@ -38,8 +38,10 @@ class ConsumptionUnit(ElementaryGridEntity):
         self.noise_std: float = float(config.get('noise_std', 0.0))
         if self.noise_std < 0.0:
             raise ValueError("noise_std must be non-negative.")
-        noise_seed = config.get('noise_seed', None)
-        self._rng = np.random.default_rng(noise_seed)
+        self.noise_seed = config.get('noise_seed', None)
+        self._rng = np.random.default_rng(self.noise_seed)
+        self.clipped_consumption = 0.0
+        self.total_clipped_consumption = 0.0
 
         self.constant_consumption: float = float(config.get('constant_consumption', 0.0))
         if self.constant_consumption < 0.0:
@@ -75,6 +77,11 @@ class ConsumptionUnit(ElementaryGridEntity):
             'time': 0.0,
             **state_config
         })
+
+    def set_noise_seed(self, noise_seed) -> None:
+        """Replace the noise seed and rewind the generator."""
+        self.noise_seed = noise_seed
+        self._rng = np.random.default_rng(self.noise_seed)
 
     def perform_action(self, action: Action) -> None:
         """
@@ -130,9 +137,10 @@ class ConsumptionUnit(ElementaryGridEntity):
 
         # 2. Baseline consumption (constant + variable, bounded by total capacity)
         capacity = float(self.consumption_capacity)
-        self.baseline_consumption = min(
-            self.constant_consumption + self.variable_consumption, capacity
-        )
+        raw_baseline = self.constant_consumption + self.variable_consumption
+        self.clipped_consumption = max(raw_baseline - capacity, 0.0)
+        self.total_clipped_consumption += self.clipped_consumption
+        self.baseline_consumption = min(raw_baseline, capacity)
 
         # 3. Strategic consumption (bounded by step cap, free capacity, and daily quota)
         available_capacity = max(0.0, capacity - self.baseline_consumption)
@@ -166,6 +174,10 @@ class ConsumptionUnit(ElementaryGridEntity):
         self.baseline_consumption = 0.0
         self.strategic_consumption = 0.0
         self.remaining_strategic_demand = self.strategic_daily_demand
+        self.clipped_consumption = 0.0
+        self.total_clipped_consumption = 0.0
+        # Rewind noise so reset(seed) replays the same episode.
+        self._rng = np.random.default_rng(self.noise_seed)
 
         if hasattr(self.dynamics, 'reset'):
             self.dynamics.reset()

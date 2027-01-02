@@ -74,7 +74,8 @@ class PCSEnv(gym.Env):
                  constant_consumption: float = 0.0,
                  max_strategic_consumption: float = 0.0,
                  strategic_daily_demand=None,
-                 export_surplus: bool = False):
+                 export_surplus: bool = False,
+                 include_wear_in_reward: bool = True):
         """
         Initialize the PCS environment
 
@@ -119,6 +120,9 @@ class PCSEnv(gym.Env):
             export_surplus: If True, production above consumption and battery
                 room is sold at the sell tariff. Default False keeps the
                 previous curtailment of unused surplus.
+            include_wear_in_reward: If True, subtract battery wear cost from
+                the reward. Default True keeps the previous reward. Wear is
+                still recorded in info when this is False.
         """
         super().__init__()
 
@@ -147,6 +151,7 @@ class PCSEnv(gym.Env):
         if self.shortage_penalty < 0:
             raise ValueError("shortage_penalty must be nonnegative")
         self.include_shortage_penalty = include_shortage_penalty
+        self.include_wear_in_reward = include_wear_in_reward
         self.action_scale = action_scale
         if price_strategy is None:
             self.price_strategy = SineWavePriceStrategy()
@@ -922,7 +927,8 @@ class PCSEnv(gym.Env):
 
         # Wear from the agent's action and from automatic distribution.
         step_wear_cost = battery_entity.wear_cost - wear_cost_before
-        reward -= step_wear_cost
+        if self.include_wear_in_reward:
+            reward -= step_wear_cost
 
         if shortage:
             self.shortage_count += 1

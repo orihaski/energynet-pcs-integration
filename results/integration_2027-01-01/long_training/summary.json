@@ -1,0 +1,316 @@
+{
+  "protocol": {
+    "scenarios": [
+      "2025-07-10",
+      "2025-08-15",
+      "2025-09-20",
+      "2025-10-25",
+      "2025-11-15"
+    ],
+    "note": "40k/100k/200k use seeds 0-4. 500k uses seeds 0-1 because of compute. Bill-only reward is a follow-up at 100k, seeds 0-4."
+  },
+  "wear_in_reward": {
+    "40000": {
+      "lp": {
+        "mean_cost": 3.7688229955559405,
+        "mean_wear_cost": 8.912460441727674,
+        "mean_bill_plus_wear": 12.681283437283614,
+        "mean_gap_pct": 0.0,
+        "mean_requested_oob": 0.56,
+        "n": 25,
+        "seeds": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ]
+      },
+      "sac": {
+        "mean_cost": 7.433221069117352,
+        "mean_wear_cost": 0.0673967729289222,
+        "mean_bill_plus_wear": 7.5006178420462755,
+        "mean_gap_pct": 333.21437951947354,
+        "mean_requested_oob": 48.0,
+        "n": 25,
+        "seeds": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ]
+      },
+      "idle": {
+        "mean_cost": 7.560371024609609,
+        "mean_wear_cost": 0.05873294257467714,
+        "mean_bill_plus_wear": 7.619103967184285,
+        "mean_gap_pct": 382.3595413731816,
+        "mean_requested_oob": 0.0,
+        "n": 25,
+        "seeds": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ]
+      },
+      "random": {
+        "mean_cost": 11.530508337354274,
+        "mean_wear_cost": 5.875202179258434,
+        "mean_bill_plus_wear": 17.405710516612704,
+        "mean_gap_pct": 712.2043093006181,
+        "mean_requested_oob": 11.64,
+        "n": 25,
+        "seeds": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ]
+      }
+    },
+    "100000": {
+      "lp": {
+        "mean_cost": 3.7688229955559405,
+        "mean_wear_cost": 8.912460441727674,
+        "mean_bill_plus_wear": 12.681283437283614,
+        "mean_gap_pct": 0.0,
+        "mean_requested_oob": 0.56,
+        "n": 25,
+        "seeds": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ]
+      },
+      "sac": {
+        "mean_cost": 7.433221069117352,
+        "mean_wear_cost": 0.0673967729289222,
+        "mean_bill_plus_wear": 7.5006178420462755,
+        "mean_gap_pct": 333.21437951947354,
+        "mean_requested_oob": 48.0,
+        "n": 25,
+        "seeds": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ]
+      },
+      "idle": {
+        "mean_cost": 7.560371024609609,
+        "mean_wear_cost": 0.05873294257467714,
+        "mean_bill_plus_wear": 7.619103967184285,
+        "mean_gap_pct": 382.3595413731816,
+        "mean_requested_oob": 0.0,
+        "n": 25,
+        "seeds": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ]
+      },
+      "random": {
+        "mean_cost": 11.530508337354274,
+        "mean_wear_cost": 5.875202179258434,
+        "mean_bill_plus_wear": 17.405710516612704,
+        "mean_gap_pct": 712.2043093006181,
+        "mean_requested_oob": 11.64,
+        "n": 25,
+        "seeds": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ]
+      }
+    },
+    "200000": {
+      "lp": {
+        "mean_cost": 3.7688229955559405,
+        "mean_wear_cost": 8.912460441727674,
+        "mean_bill_plus_wear": 12.681283437283614,
+        "mean_gap_pct": 0.0,
+        "mean_requested_oob": 0.56,
+        "n": 25,
+        "seeds": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ]
+      },
+      "sac": {
+        "mean_cost": 7.433221069117352,
+        "mean_wear_cost": 0.0673967729289222,
+        "mean_bill_plus_wear": 7.5006178420462755,
+        "mean_gap_pct": 333.21437951947354,
+        "mean_requested_oob": 48.0,
+        "n": 25,
+        "seeds": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ]
+      },
+      "idle": {
+        "mean_cost": 7.560371024609609,
+        "mean_wear_cost": 0.05873294257467714,
+        "mean_bill_plus_wear": 7.619103967184285,
+        "mean_gap_pct": 382.3595413731816,
+        "mean_requested_oob": 0.0,
+        "n": 25,
+        "seeds": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ]
+      },
+      "random": {
+        "mean_cost": 11.530508337354274,
+        "mean_wear_cost": 5.875202179258434,
+        "mean_bill_plus_wear": 17.405710516612704,
+        "mean_gap_pct": 712.2043093006181,
+        "mean_requested_oob": 11.64,
+        "n": 25,
+        "seeds": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ]
+      }
+    }
+  },
+  "wear_in_reward_500k_seeds_0_1": {
+    "500000": {
+      "lp": {
+        "mean_cost": 4.091973544032635,
+        "mean_wear_cost": 8.987161821749021,
+        "mean_bill_plus_wear": 13.079135365781653,
+        "mean_gap_pct": 0.0,
+        "mean_requested_oob": 0.6,
+        "n": 10,
+        "seeds": [
+          0,
+          1
+        ]
+      },
+      "sac": {
+        "mean_cost": 7.7079081848866835,
+        "mean_wear_cost": 0.03205354946988829,
+        "mean_bill_plus_wear": 7.739961734356572,
+        "mean_gap_pct": 176.3246300192581,
+        "mean_requested_oob": 47.9,
+        "n": 10,
+        "seeds": [
+          0,
+          1
+        ]
+      },
+      "idle": {
+        "mean_cost": 7.741543951735304,
+        "mean_wear_cost": 0.025944242379807976,
+        "mean_bill_plus_wear": 7.76748819411511,
+        "mean_gap_pct": 177.88922717898066,
+        "mean_requested_oob": 0.0,
+        "n": 10,
+        "seeds": [
+          0,
+          1
+        ]
+      },
+      "random": {
+        "mean_cost": 10.633793517814945,
+        "mean_wear_cost": 5.822193097402431,
+        "mean_bill_plus_wear": 16.45598661521738,
+        "mean_gap_pct": 309.3716825402333,
+        "mean_requested_oob": 11.9,
+        "n": 10,
+        "seeds": [
+          0,
+          1
+        ]
+      }
+    }
+  },
+  "bill_only_reward_100k": {
+    "100000": {
+      "lp": {
+        "mean_cost": 3.7688229955559405,
+        "mean_wear_cost": 8.912460441727674,
+        "mean_bill_plus_wear": 12.681283437283614,
+        "mean_gap_pct": 0.0,
+        "mean_requested_oob": 0.56,
+        "n": 25,
+        "seeds": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ]
+      },
+      "sac": {
+        "mean_cost": 4.486304029383316,
+        "mean_wear_cost": 6.61512562422882,
+        "mean_bill_plus_wear": 11.101429653612136,
+        "mean_gap_pct": 95.76366532058168,
+        "mean_requested_oob": 18.84,
+        "n": 25,
+        "seeds": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ]
+      },
+      "idle": {
+        "mean_cost": 7.560371024609609,
+        "mean_wear_cost": 0.05873294257467714,
+        "mean_bill_plus_wear": 7.619103967184285,
+        "mean_gap_pct": 382.3595413731816,
+        "mean_requested_oob": 0.0,
+        "n": 25,
+        "seeds": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ]
+      },
+      "random": {
+        "mean_cost": 11.530508337354274,
+        "mean_wear_cost": 5.875202179258434,
+        "mean_bill_plus_wear": 17.405710516612704,
+        "mean_gap_pct": 712.2043093006181,
+        "mean_requested_oob": 11.64,
+        "n": 25,
+        "seeds": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ]
+      }
+    }
+  }
+}
